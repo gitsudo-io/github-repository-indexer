@@ -4,7 +4,8 @@ from indexer.config import Settings
 
 
 def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir("/")  # no .env here
+    for name in ("HOST", "PORT", "LOG_LEVEL"):
+        monkeypatch.delenv(f"INDEXER_{name}", raising=False)
     settings = Settings()
 
     assert settings.host == "127.0.0.1"

@@ -13,6 +13,7 @@ The project is at an early stage. Each pull request that adds or changes a tool,
 | [`ruff`](https://docs.astral.sh/ruff/) | Latest | Python lint and format | `uv sync` (development dependency, see 1.3) |
 | [`ty`](https://docs.astral.sh/ty/) | Latest | Python type check | `uv sync` (development dependency, see 1.3) |
 | [Podman](https://podman.io/) and a compose provider | Latest | Runs the service dependencies (Postgres, Qdrant) from `docker-compose.yml` | You (see 1.4) |
+| [`direnv`](https://direnv.net/) | Latest | Activates the virtual environment and sets the `INDEXER_` settings when you enter the project folder | You (see 1.3) |
 | A tunnel tool: [`ngrok`](https://ngrok.com/), [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), or [VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) | Latest | Lets GitHub send webhooks to the application on your computer | You (see 1.5). You need only one. `ngrok` is the default |
 
 The examples use Homebrew on macOS. On Linux, use the installer script or your package manager.
@@ -82,6 +83,33 @@ If you also want `ruff` or `ty` outside this project (for example, for your edit
 uv tool install ruff
 uv tool install ty
 ```
+
+#### Set up `direnv`
+
+`direnv` loads the file `.envrc` when you enter the project folder. Our `.envrc` activates the virtual environment (`.venv/`) and sets the `INDEXER_` settings (see section 3). With `direnv`, you can leave out `uv run` in the commands below. The commands show `uv run`, which also works without `direnv`.
+
+macOS:
+
+```sh
+brew install direnv
+```
+
+Linux: install `direnv` with your package manager (for example `sudo apt install direnv`).
+
+Add the shell hook to `~/.zshrc` (or `~/.bashrc` for `bash`), then start a new shell:
+
+```sh
+eval "$(direnv hook zsh)"    # for bash: eval "$(direnv hook bash)"
+```
+
+In the project folder, make your own `.envrc` from the example, and allow it:
+
+```sh
+cp .envrc.example .envrc
+direnv allow
+```
+
+`direnv` stores its cache in `.direnv/`. Both `.envrc` and `.direnv/` are git-ignored. Run `direnv allow` again after you change `.envrc`.
 
 ### 1.4 Install Podman
 
@@ -178,18 +206,14 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
 | `tests/` | Tests (`pytest`) |
-| `.env.example` | Example settings. Copy it to `.env` |
+| `.envrc.example` | Example `direnv` file. Copy it to `.envrc` |
 | `.github/workflows/ci.yml` | CI: lint, format check, type check, tests |
 
 To add an application dependency, use `uv add <package>`. To add a development dependency, use `uv add --dev <package>`. Both commands update `pyproject.toml` and `uv.lock`.
 
 ## 3. Settings
 
-The application reads its settings from environment variables with the `INDEXER_` prefix, and from a `.env` file in the folder where you start it. Environment variables win over `.env`. `.env` is git-ignored.
-
-```sh
-cp .env.example .env
-```
+The application reads its settings from environment variables with the `INDEXER_` prefix. In development, `direnv` sets them from `.envrc` (see 1.3). Edit `.envrc`, then run `direnv allow`. If you do not use `direnv`, export the variables yourself.
 
 | Variable | Default | Meaning |
 | :---- | :---- | :---- |

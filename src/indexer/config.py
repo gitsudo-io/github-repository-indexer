@@ -1,4 +1,4 @@
-"""Application settings, read from the environment and from `.env`."""
+"""Application settings, read from the environment."""
 
 from functools import lru_cache
 from typing import Literal
@@ -12,13 +12,11 @@ class Settings(BaseSettings):
     """Settings for the indexer.
 
     Each field can be set with an environment variable that has the `INDEXER_` prefix,
-    for example `INDEXER_PORT=8080`, or in a `.env` file in the working directory.
+    for example `INDEXER_PORT=8080`. In development, `.envrc` sets them (see `direnv`).
     """
 
     model_config = SettingsConfigDict(
         env_prefix="INDEXER_",
-        env_file=".env",
-        env_file_encoding="utf-8",
         extra="ignore",
     )
 
