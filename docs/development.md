@@ -259,3 +259,31 @@ curl -X POST http://127.0.0.1:8080/webhooks/github \
   -H 'Content-Type: application/json' -H 'X-GitHub-Event: ping' \
   -d '{"zen": "hello"}'
 ```
+
+### 6.1 Check the webhook with `gh api`
+
+These commands use the [GitHub CLI](https://cli.github.com/) (`brew install gh`, then `gh auth login`). Set the repository and the webhook ID first:
+
+```sh
+REPO=gitsudo-io/github-repository-indexer
+
+# List the repository's webhooks (ID, URL, events, active)
+gh api "repos/$REPO/hooks" --jq '.[] | {id, url: .config.url, events, active}'
+
+HOOK_ID=<id from the list>
+
+# Show one webhook, with its last response from the application
+gh api "repos/$REPO/hooks/$HOOK_ID" --jq '{url: .config.url, events, active, last_response}'
+
+# Send a new ping event
+gh api -X POST "repos/$REPO/hooks/$HOOK_ID/pings"
+
+# List recent deliveries (ID, event, status code)
+gh api "repos/$REPO/hooks/$HOOK_ID/deliveries" --jq '.[] | {id, event, action, status_code, delivered_at}'
+
+# Show one delivery, with its request and the application's response
+gh api "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>"
+
+# Send a delivery again
+gh api -X POST "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>/attempts"
+```
