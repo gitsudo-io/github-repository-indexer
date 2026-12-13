@@ -6,6 +6,7 @@ from indexer import __version__
 from indexer.config import Settings, get_settings
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
+from indexer.webhooks import router as webhooks_router
 
 
 def create_app(
@@ -21,6 +22,7 @@ def create_app(
     app.state.settings = settings or get_settings()
     app.state.readiness_checks = dict(readiness_checks or {})
     app.include_router(health_router)
+    app.include_router(webhooks_router)
     return app
 
 

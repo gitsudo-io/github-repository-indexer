@@ -176,6 +176,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/app.py` | The FastAPI application (`create_app()` and `app`) |
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
+| `src/indexer/webhooks.py` | `POST /webhooks/github` |
 | `tests/` | Tests (`pytest`) |
 | `.env.example` | Example settings. Copy it to `.env` |
 | `.github/workflows/ci.yml` | CI: lint, format check, type check, tests |
@@ -240,4 +241,21 @@ To fix lint findings and format the code:
 ```sh
 uv run ruff check --fix
 uv run ruff format
+```
+
+## 6. Test the webhook
+
+`POST /webhooks/github` receives GitHub webhooks. For now it only prints each delivery (the headers, then the body) to the terminal where the application runs, and returns 202. Signature checks and storage come later.
+
+1. Start the application on port 8080 (see section 4).
+2. Start the tunnel: `ngrok http 8080` (or `ngrok http --url=<your static domain> 8080`).
+3. In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**. Set **Payload URL** to `https://<tunnel host>/webhooks/github` and **Content type** to `application/json`.
+4. GitHub sends a `ping` event at once. It shows in the application's terminal. To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page.
+
+To test without GitHub:
+
+```sh
+curl -X POST http://127.0.0.1:8080/webhooks/github \
+  -H 'Content-Type: application/json' -H 'X-GitHub-Event: ping' \
+  -d '{"zen": "hello"}'
 ```
