@@ -9,8 +9,8 @@ It is at an early stage: today it is a FastAPI skeleton with health endpoints.
 
 ```sh
 uv sync
-uv run uvicorn indexer.app:app --reload
-curl http://127.0.0.1:8000/healthz
+uv run uvicorn indexer.app:app --reload --port 8080
+curl http://127.0.0.1:8080/healthz
 ```
 
 See [docs/development.md](docs/development.md) for the tools, setup and commands.

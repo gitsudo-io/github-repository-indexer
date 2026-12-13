@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     )
 
     host: str = "127.0.0.1"
-    port: int = 8000
+    port: int = 8080
     log_level: LogLevel = "info"
 
 

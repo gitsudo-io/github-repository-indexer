@@ -8,7 +8,7 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings()
 
     assert settings.host == "127.0.0.1"
-    assert settings.port == 8000
+    assert settings.port == 8080
     assert settings.log_level == "info"
 
 

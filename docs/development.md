@@ -147,7 +147,7 @@ brew install cloudflared
 
 Linux: see the [`cloudflared` downloads](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
 
-A quick tunnel (`cloudflared tunnel --url http://localhost:8000`) needs no account, but it gets a new URL each time. A named tunnel keeps its URL, but it needs a domain in your Cloudflare account.
+A quick tunnel (`cloudflared tunnel --url http://localhost:8080`) needs no account, but it gets a new URL each time. A named tunnel keeps its URL, but it needs a domain in your Cloudflare account.
 
 Make sure that it works:
 
@@ -160,7 +160,7 @@ cloudflared --version
 VS Code can forward a port through a Microsoft dev tunnel. You need to sign in to VS Code with a GitHub or Microsoft account. There is nothing to install.
 
 1. Open the **Ports** view (in the panel next to **Terminal**).
-2. Click **Forward a Port**, and enter the port of the application (8000).
+2. Click **Forward a Port**, and enter the port of the application (8080).
 3. Right-click the port, then **Port Visibility** > **Public**. GitHub cannot reach a private port.
 
 The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. The URL usually stays the same after a restart, but this is not guaranteed.
@@ -193,7 +193,7 @@ cp .env.example .env
 | Variable | Default | Meaning |
 | :---- | :---- | :---- |
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
-| `INDEXER_PORT` | `8000` | Port that `uv run indexer` listens on |
+| `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
 ## 4. Run the application
@@ -201,8 +201,10 @@ cp .env.example .env
 For development, with automatic reload when a file changes:
 
 ```sh
-uv run uvicorn indexer.app:app --reload
+uv run uvicorn indexer.app:app --reload --port 8080
 ```
+
+This command does not read `INDEXER_HOST` or `INDEXER_PORT`, so give the port on the command line. The default port is 8080. The tunnel forwards to this port.
 
 Without reload, with the host, port and log level from the settings:
 
@@ -213,14 +215,14 @@ uv run indexer
 Make sure that it works:
 
 ```sh
-curl http://127.0.0.1:8000/healthz   # {"status":"ok"}
-curl http://127.0.0.1:8000/readyz    # {"status":"ready","checks":{}}
+curl http://127.0.0.1:8080/healthz   # {"status":"ok"}
+curl http://127.0.0.1:8080/readyz    # {"status":"ready","checks":{}}
 ```
 
 - `/healthz` (liveness) returns 200 while the process serves requests.
 - `/readyz` (readiness) runs a check for each service dependency, and returns 503 if one fails. There are no checks yet. The Postgres check comes with the service dependencies.
 
-The interactive API documentation is at <http://127.0.0.1:8000/docs>.
+The interactive API documentation is at <http://127.0.0.1:8080/docs>.
 
 ## 5. Lint, format, type check and test
 
