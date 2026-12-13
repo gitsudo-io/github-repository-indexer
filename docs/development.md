@@ -248,7 +248,7 @@ uv run ruff format
 `POST /webhooks/github` receives GitHub webhooks. For now it only prints each delivery (the headers, then the body) to the terminal where the application runs, and returns 202. Signature checks and storage come later.
 
 1. Start the application on port 8080 (see section 4).
-2. Start the tunnel: `ngrok http 8080` (or `ngrok http --url=<your static domain> 8080`).
+2. Start the tunnel (see 6.1).
 3. In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**. Set **Payload URL** to `https://<tunnel host>/webhooks/github` and **Content type** to `application/json`.
 4. GitHub sends a `ping` event at once. It shows in the application's terminal. To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page.
 
@@ -260,7 +260,35 @@ curl -X POST http://127.0.0.1:8080/webhooks/github \
   -d '{"zen": "hello"}'
 ```
 
-### 6.1 Check the webhook with `gh api`
+### 6.1 Start the tunnel
+
+Add your auth token one time. Get it from <https://dashboard.ngrok.com/get-started/your-authtoken>:
+
+```sh
+ngrok config add-authtoken <token>
+```
+
+Start the tunnel to the application on port 8080. Use your free static domain from <https://dashboard.ngrok.com/domains>. A free account cannot choose a custom name:
+
+```sh
+ngrok http 8080 --url https://<static-domain>.ngrok-free.app
+```
+
+The payload URL of the webhook is then `https://<static-domain>.ngrok-free.app/webhooks/github`. Create the webhook in the GitHub settings page (see above), with content type `application/json`.
+
+To see the requests that reach the tunnel, use the ngrok web interface at <http://localhost:4040>, or:
+
+```sh
+curl -s localhost:4040/api/requests/http
+```
+
+| ngrok error | Meaning |
+| :---- | :---- |
+| `ERR_NGROK_4018` | No auth token. Run `ngrok config add-authtoken` |
+| `ERR_NGROK_105` | The auth token is not valid. Copy it again from the dashboard |
+| `ERR_NGROK_313` | A custom domain needs a paid plan. Use your static `ngrok-free.app` domain |
+
+### 6.2 Check the webhook with `gh api`
 
 These commands use the [GitHub CLI](https://cli.github.com/) (`brew install gh`, then `gh auth login`). Set the repository and the webhook ID first:
 
