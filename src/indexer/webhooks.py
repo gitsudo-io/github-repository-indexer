@@ -88,12 +88,17 @@ async def github_webhook(
     """Verify the delivery, save it, log it, and acknowledge it."""
     body = await request.body()
     settings = request.app.state.settings
-    secret = settings.github_webhook_secret
-    if secret is None:
+    secret = (
+        settings.github_webhook_secret.get_secret_value()
+        if settings.github_webhook_secret is not None
+        else ""
+    )
+    if not secret:
+        # An empty secret is the same as no secret. An empty key lets anyone sign a delivery.
         logger.error("INDEXER_GITHUB_WEBHOOK_SECRET is not set. Rejecting the delivery.")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Webhook secret is not set")
 
-    if not signature_is_valid(secret.get_secret_value().encode(), body, x_hub_signature_256):
+    if not signature_is_valid(secret.encode(), body, x_hub_signature_256):
         logger.warning("Rejected delivery %s: bad or missing signature", x_github_delivery)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature")
 
