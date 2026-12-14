@@ -205,6 +205,8 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `docs/architecture.md` | How the code is built: the webhook listener, the domain model and the store |
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
+| `scripts/migrate-db.py` | Applies the SQL files of `db/migrations/`. See section 9 |
+| `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
 | `src/indexer/domain/` | Types of the core with no framework: `Delivery` (the headers and the body; a later change adds a subclass for each event type), `Organization`, `Repository` |
@@ -452,3 +454,45 @@ curl -i localhost:8080/readyz   # 200 {"status":"ready","checks":{"postgres":tru
 When Postgres is stopped, `/readyz` returns 503 and `"postgres": false`. The application still starts and `/healthz` stays green. After Postgres comes back, the pool reconnects with a back-off, so `/readyz` can stay red for up to about 15 seconds.
 
 The tests with the `postgres` marker in `tests/test_postgres.py` use this Postgres. They are skipped when it is not running. To use another database, set `INDEXER_TEST_DATABASE_URL`.
+
+## 9. Database migrations
+
+The schema of the database is made of plain SQL files in `db/migrations/`. The script `scripts/migrate-db.py` applies them. We do not use Alembic.
+
+### 9.1 Add a migration
+
+1. Make a file `db/migrations/NNNN-description.sql`. `NNNN` is the next four-digit number (`0001`, `0002`, ...). The description is lowercase words joined with hyphens, for example `0003-add-repositories-table.sql`.
+2. Write the SQL in the file. The script runs each file in one transaction: if one statement fails, nothing of that file stays.
+3. Run the script (section 9.2).
+
+Migrations only go forward. To undo a change, add a new migration. Do not edit a migration that is applied: the script warns about it and does not apply it again.
+
+### 9.2 Run the script
+
+Start Postgres (section 8) and set `INDEXER_DATABASE_URL`. Then:
+
+```sh
+uv run scripts/migrate-db.py            # apply the new files
+uv run scripts/migrate-db.py --strict   # also exit with 1 on a warning (CI uses this)
+```
+
+The script makes the table `migrations` on the first run. It has one row for each applied file: `filename`, `file_mtime`, `file_size`, `sha1` and `applied_at`. Then, in order of file name, it prints `unchanged <file>` or `applied <file>`, and at the end `applied N, unchanged N, warnings N`. If the table `migrations` exists but its columns are not the expected ones, the script prints the difference and stops.
+
+Exit codes: 0 for success, 1 for an error (a failing file, a wrong `migrations` table, no connection; also a warning with `--strict`), 2 when `INDEXER_DATABASE_URL` is not set or the folder does not exist.
+
+### 9.3 Warnings
+
+| Warning | Meaning | What to do |
+| :---- | :---- | :---- |
+| `<file> was changed after it was applied: ...` | The sha1, size or mtime of an applied file is not the recorded one. The message shows both values. The script does not apply the file again | If the content changed, put it back and add a new migration. If only the mtime differs, see below |
+| `<file> is new but sorts before the already applied <file>` | A new file has a name that sorts before the last applied file. The script still applies it | Check that the order does not matter. Use the next number for new files |
+| `<file> was applied, but the file is no longer in <folder>` | The database has a row for a file that is not there | Put the file back. Do not delete migrations |
+| `<file> does not match NNNN-description.sql` | The file name is not in the expected form | Rename the file |
+
+Git does not keep the modification time of a file. After a fresh clone, or in CI with a database that was migrated on another computer, every applied file shows an `mtime` warning, although the content is the same. The sha1 and the size show a real change.
+
+An error in a file prints the file name and the Postgres message, detail and position. The file is not recorded, and the later files do not run. Fix the file and run the script again.
+
+### 9.4 Tests
+
+`tests/test_migrate_db.py` runs the script against the compose Postgres. Each test makes a new database and drops it at the end. The tests are skipped when Postgres is not running.

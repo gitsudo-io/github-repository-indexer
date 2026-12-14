@@ -5,11 +5,9 @@ They are skipped when it is not reachable.
 """
 
 import asyncio
-import os
 
-import psycopg
-import pytest
 from fastapi.testclient import TestClient
+from postgres_support import LOCAL_URL, needs_postgres
 from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
@@ -18,20 +16,6 @@ from indexer.app import create_app
 from indexer.config import Settings
 
 DOWN_URL = "postgresql://indexer:indexer@127.0.0.1:1/indexer?connect_timeout=1"
-LOCAL_URL = os.environ.get(
-    "INDEXER_TEST_DATABASE_URL", "postgresql://indexer:indexer@127.0.0.1:5432/indexer"
-)
-
-
-def postgres_is_up() -> bool:
-    try:
-        psycopg.connect(LOCAL_URL, connect_timeout=2).close()
-    except psycopg.Error:
-        return False
-    return True
-
-
-needs_postgres = pytest.mark.skipif(not postgres_is_up(), reason="Postgres is not running")
 
 
 def check_with(url: str) -> bool:
