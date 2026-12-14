@@ -412,3 +412,188 @@ def test_owners_says_to_rebuild_the_repositories_if_one_points_to_an_unknown_own
     err = capsys.readouterr().err
     assert "Rebuild repositories: uv run scripts/rebuild-tables.py --table repositories" in err
     assert conn.execute("SELECT count(*) FROM repository_owners").fetchone() == (2,)
+
+
+def snapshot_of_tables(conn: psycopg.Connection) -> dict[str, list[tuple]]:
+    queries = {
+        "owners": "SELECT id, name, type, updated_at FROM repository_owners ORDER BY id",
+        "repositories": "SELECT id, owner_id, name, updated_at FROM repositories ORDER BY id",
+        "labels": "SELECT id, repository_id, name, color, updated_at FROM labels ORDER BY id",
+        "pull_requests": "SELECT id, repository_id, number, title, state FROM pull_requests"
+        " ORDER BY id",
+        "links": "SELECT pull_request_id, label_id FROM pull_request_labels ORDER BY 1, 2",
+    }
+    return {name: conn.execute(query).fetchall() for name, query in queries.items()}  # ty: ignore[no-matching-overload]
+
+
+def add_several_events(conn: psycopg.Connection) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, number=1, labels=["bug", "docs"]))
+    add_event(
+        conn, "d2", pr_payload(pr_id=2, number=2, labels=["docs"], repo_id=11, repo_name="other"),
+        received_at="2026-12-14T12:01:00Z",
+    )  # fmt: skip
+    add_event(
+        conn,
+        "d3",
+        pr_payload(pr_id=1, number=1, labels=["docs"], updated_at="2026-12-14T11:00:00Z"),
+        received_at="2026-12-14T12:02:00Z",
+    )
+
+
+def test_the_order_of_the_tables_follows_the_dependencies() -> None:
+    order = rebuild.build_order(set(rebuild.TABLES))
+
+    assert order == ["owners", "repositories", "labels", "pull_requests"]
+
+
+@pytest.mark.parametrize(
+    ("selected", "expected"),
+    [
+        ({"pull_requests", "labels"}, ["labels", "pull_requests"]),
+        ({"labels", "pull_requests"}, ["labels", "pull_requests"]),
+        ({"pull_requests", "owners"}, ["owners", "pull_requests"]),
+        ({"labels"}, ["labels"]),
+    ],
+)
+def test_a_subset_of_the_tables_is_put_in_the_order_of_the_dependencies(
+    selected: set[str], expected: list[str]
+) -> None:
+    assert rebuild.build_order(selected) == expected
+
+
+def test_every_table_that_a_table_needs_comes_before_it() -> None:
+    order = rebuild.build_order(set(rebuild.TABLES))
+
+    for table, needs in rebuild.DEPENDS_ON.items():
+        assert all(order.index(need) < order.index(table) for need in needs)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--table", "labels,pull_requests"),
+        ("--table", "pull_requests,labels"),
+        ("--table", "pull_requests", "--table", "labels"),
+        ("--table", "labels", "--table", "labels,pull_requests"),
+    ],
+)
+def test_more_than_one_table_can_be_given(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str], args: tuple[str, ...]
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, labels=["bug"]))
+    run_tables("owners", "repositories")
+    capsys.readouterr()
+
+    assert run(*args) == 0
+
+    out = capsys.readouterr().out
+    assert out.index("rebuilt labels:") < out.index(
+        "rebuilt pull_requests:"
+    )  # the order of the graph
+    assert links(conn) == [(1, "bug")]
+
+
+def test_all_gives_the_same_tables_as_one_table_after_the_other(
+    conn: psycopg.Connection,
+) -> None:
+    add_several_events(conn)
+    run_tables("owners", "repositories", "labels", "pull_requests")
+    one_by_one = snapshot_of_tables(conn)
+
+    assert run("--all") == 0
+
+    assert snapshot_of_tables(conn) == one_by_one
+    assert one_by_one["links"] != []
+
+
+def test_all_works_on_an_empty_database_and_reports_each_table(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_several_events(conn)
+
+    assert run("--all") == 0
+
+    out = capsys.readouterr().out
+    for name in ("owners", "repositories", "labels", "pull_requests"):
+        assert f"rebuilt {name}: deleted 0, read 3 events" in out
+    assert [row[0] for row in label_rows(conn)] == ["bug", "docs"]
+    assert links(conn) == [(1, "docs"), (2, "docs")]
+
+
+def test_all_reads_the_events_once(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1))
+    add_event(conn, "bad", {"action": "opened"})
+
+    assert run("--all") == 0
+
+    out = capsys.readouterr().out
+    assert out.count("skipped bad") == 1  # one pass: the warning is printed once
+
+
+def test_all_deletes_the_rows_that_the_events_do_not_explain(
+    conn: psycopg.Connection,
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, labels=["bug"]))
+    run("--all")
+    conn.execute("INSERT INTO labels VALUES (7, 10, 'stale', 'ffffff', NULL, now())")
+    conn.execute("INSERT INTO pull_request_labels VALUES (1, 7)")
+
+    assert run("--all") == 0
+
+    assert [row[0] for row in label_rows(conn)] == ["bug"]
+    assert links(conn) == [(1, "bug")]
+
+
+def test_all_cannot_be_used_with_table(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        run("--all", "--table", "labels")
+
+    assert exit_info.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["issues", "labels,issues", ",", ""])
+def test_a_list_with_an_unknown_table_is_refused(
+    capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        run("--table", value)
+
+    assert exit_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_a_failure_with_more_than_one_table_rolls_back_all_of_them(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, number=1, labels=["bug"]))
+    run("--all")
+    before = snapshot_of_tables(conn)
+    # Two pull requests with the same number in one repository break the unique constraint.
+    add_event(conn, "d2", pr_payload(pr_id=2, number=1), received_at="2026-12-14T12:01:00Z")
+    capsys.readouterr()
+
+    assert run("--table", "labels,pull_requests") == 1
+
+    assert (
+        "labels, pull_requests were not rebuilt (they keep their rows)" in capsys.readouterr().err
+    )
+    assert snapshot_of_tables(conn) == before
+
+
+def test_the_hint_says_to_add_the_missing_table_to_the_list(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_event(conn, "d1", pr_payload(labels=["bug"]))
+    run_tables("owners")  # the repositories are missing
+    capsys.readouterr()
+
+    assert run("--table", "labels,pull_requests") == 1
+
+    err = capsys.readouterr().err
+    assert (
+        "Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories" in err
+    )
+    assert "--table repositories,labels" in err

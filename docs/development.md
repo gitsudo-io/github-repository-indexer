@@ -563,9 +563,28 @@ uv run scripts/rebuild-tables.py --table labels
 uv run scripts/rebuild-tables.py --table pull_requests
 ```
 
-`--table` is required, and it is one of `owners`, `repositories`, `labels` and `pull_requests`. The script reads `INDEXER_DATABASE_URL`, deletes all the rows of that table, and replays the `pull_request` events. It does this in one transaction. If anything fails, the transaction rolls back and the table keeps its rows.
+Give `--table` more than once, or a list with commas, to rebuild several tables in one run. `--all` rebuilds all four. One of `--table` and `--all` is required.
 
-Each table is rebuilt alone: the script writes only that table. The only exception is `pull_requests`, which also deletes and makes again its rows in `pull_request_labels` (the `labels` list of each event gives them). The tables point to each other with foreign keys, in this order: `owners`, then `repositories`, then `labels` and `pull_requests`. To rebuild everything, rebuild in that order. If a table needs a table that has old or missing rows, a foreign key fails. This is an accepted risk for now. The script then prints the error and a hint with the table to rebuild first, for example `Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories`. The foreign keys are checked at the commit, so a table that other tables point to (for example `labels`) can be rebuilt while they have rows, if the events name all the rows that they use. If not, the script says which table to rebuild.
+```sh
+uv run scripts/rebuild-tables.py --table labels,pull_requests
+uv run scripts/rebuild-tables.py --table pull_requests --table labels   # the same
+uv run scripts/rebuild-tables.py --all
+```
+
+The script puts the tables in the order of the dependency graph (`DEPENDS_ON` in the script), whatever the order of the arguments, and does one pass over the events. For each event it writes the tables that the event needs first, and then the tables that need them. So for an event, the labels go in before the pull request.
+
+```mermaid
+flowchart LR
+    owners --> repositories
+    repositories --> labels
+    owners --> pull_requests
+    repositories --> pull_requests
+    labels --> pull_requests
+```
+
+An arrow means "is needed by". `--table` is one of `owners`, `repositories`, `labels` and `pull_requests`. The script reads `INDEXER_DATABASE_URL`, deletes all the rows of that table, and replays the `pull_request` events. It does this in one transaction. If anything fails, the transaction rolls back and the tables keep their rows (all of them, if you gave more than one).
+
+Each table is rebuilt alone: the script writes only that table. The only exception is `pull_requests`, which also deletes and makes again its rows in `pull_request_labels` (the `labels` list of each event gives them). The tables point to each other with foreign keys (see the graph). To rebuild everything, use `--all`, or rebuild them in the order of the graph. If a table needs a table that has old or missing rows, a foreign key fails. This is an accepted risk for now. The script then prints the error and a hint with the table to rebuild first, for example `Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories (or both together: --table repositories,labels)`. The foreign keys are checked at the commit, so a table that other tables point to (for example `labels`) can be rebuilt while they have rows, if the events name all the rows that they use. If not, the script says which table to rebuild.
 
 How the replay works:
 
@@ -601,7 +620,7 @@ How it works:
 
 The files have only what the file store saved. The `body` column therefore has the JSON text as saved (pretty printed), not the exact bytes that GitHub sent. The column `payload` is the same JSON, so the rebuild of a table gives the same result.
 
-It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `scripts/rebuild-tables.py` for each table, in the order above.
+It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `uv run scripts/rebuild-tables.py --all`.
 
 The tests are in `tests/test_local_redelivery.py`. They write the files with the real file store, so they also check that the script reads what the service saves.
 

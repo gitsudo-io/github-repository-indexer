@@ -339,12 +339,27 @@ sequenceDiagram
 
 ### The rebuild script
 
-`scripts/rebuild-tables.py --table <table>` deletes the rows of one table and replays the events
-in one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1). The
-tables are `owners`, `repositories`, `labels` and `pull_requests`, and each one is rebuilt alone
-(`pull_requests` also makes again its rows in `pull_request_labels`). The foreign keys wait until
-the commit, so a table that other tables point to can be rebuilt. If a foreign key fails, the
-script says which table to rebuild first. It repairs
+`scripts/rebuild-tables.py` deletes the rows of the tables that you ask for and replays the
+events in one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1).
+The tables are `owners`, `repositories`, `labels` and `pull_requests`. You can give one table,
+a list of tables, or `--all`. Each table can be rebuilt alone (`pull_requests` also makes again
+its rows in `pull_request_labels`).
+
+The script keeps a graph of which table needs which (`DEPENDS_ON`), and it puts the tables you
+ask for in the order of the graph. It reads the events once. For each event it writes the
+tables in that order: for example the labels, and then the pull request that uses them.
+
+```mermaid
+flowchart LR
+    owners --> repositories
+    repositories --> labels
+    owners --> pull_requests
+    repositories --> pull_requests
+    labels --> pull_requests
+```
+
+The foreign keys wait until the commit, so a table that other tables point to can be rebuilt. If
+a foreign key fails, the script says which table to rebuild with it. It repairs
 a table after a missed event or a failed projection, and it makes the table again after a change
 to the projection code.
 
