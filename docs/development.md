@@ -7,7 +7,7 @@ The project is at an early stage. Each pull request that adds or changes a tool,
 ## 1. Tools
 
 | Tool | Version | Used for | Installed by |
-| :---- | :---- | :---- | :---- |
+| :-- | :-- | :-- | :-- |
 | [`uv`](https://docs.astral.sh/uv/) | Latest | Python versions, virtual environment, dependencies | You (see 1.1) |
 | Python | 3.14 or later | Application | `uv` (see 1.2) |
 | [`ruff`](https://docs.astral.sh/ruff/) | Latest | Python lint and format | `uv sync` (development dependency, see 1.3) |
@@ -196,13 +196,14 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 ## 2. Project layout
 
 | Path | Contents |
-| :---- | :---- |
+| :-- | :-- |
 | `pyproject.toml` | Project metadata, dependencies, and the `ruff`, `ty` and `pytest` settings |
 | `uv.lock` | Exact versions of all dependencies. Commit it with each dependency change |
 | `.python-version` | The Python version that `uv` uses (3.14) |
 | `src/indexer/` | The application package (`indexer`) |
 | `src/indexer/app.py` | The FastAPI application (`create_app()` and `app`) |
 | `docs/architecture.md` | How the code is built: the webhook listener, the domain model and the store |
+| `docs/adrs/` | The architecture decision records: why the design is as it is. See `docs/adrs/README.md` |
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `scripts/migrate-db.py` | Applies the SQL files of `db/migrations/`. See section 9 |
@@ -227,7 +228,7 @@ To add an application dependency, use `uv add <package>`. To add a development d
 The application reads its settings from environment variables with the `INDEXER_` prefix. In development, `direnv` sets them from `.envrc` (see 1.3). Edit `.envrc`, then run `direnv allow`. If you do not use `direnv`, export the variables yourself.
 
 | Variable | Default | Meaning |
-| :---- | :---- | :---- |
+| :-- | :-- | :-- |
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
@@ -327,7 +328,7 @@ curl -s localhost:4040/api/requests/http
 ```
 
 | ngrok error | Meaning |
-| :---- | :---- |
+| :-- | :-- |
 | `ERR_NGROK_4018` | No auth token. Run `ngrok config add-authtoken` |
 | `ERR_NGROK_105` | The auth token is not valid. Copy it again from the dashboard |
 | `ERR_NGROK_313` | A custom domain needs a paid plan. Use your static `ngrok-free.app` domain |
@@ -337,7 +338,7 @@ curl -s localhost:4040/api/requests/http
 In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**, and set:
 
 | Field | Value |
-| :---- | :---- |
+| :-- | :-- |
 | **Payload URL** | `https://<static-domain>.ngrok-free.app/webhooks/github` |
 | **Content type** | `application/json` |
 | **Secret** | The value of `GITHUB_WEBHOOK_SECRET` (see 6.1) |
@@ -370,7 +371,7 @@ To change the secret later, change it in the webhook on GitHub and in `GITHUB_WE
 To keep a copy of each delivery as files, set `INDEXER_SAVE_DELIVERY_FILES=true` (see 7.2). Postgres stays the main store.
 
 | Response | Meaning |
-| :---- | :---- |
+| :-- | :-- |
 | 202 | The signature is valid. A `ping` event gets `{"status":"pong"}` |
 | 401 | The signature is missing or wrong |
 | 400 | The signature is valid, but the body is not a JSON object (a body that is not JSON is still saved, see above), or a header (`X-GitHub-Delivery` or `X-GitHub-Hook-Installation-Target-ID`) is missing or has characters other than letters, digits, `_` and `-` |
@@ -412,7 +413,7 @@ export INDEXER_SAVE_DELIVERY_FILES=true
 The application then saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where it runs, in addition to the row. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). The folder depends on the kind of the delivery:
 
 | Event (`X-GitHub-Event`) | Folder |
-| :---- | :---- |
+| :-- | :-- |
 | `pull_request` | `deliveries/pull_requests/<action>/`, where `<action>` is the `"action"` of the payload: `opened`, `synchronize`, `closed`, ... Without a usable action (it is missing, or not a safe name), `deliveries/pull_requests/` |
 | `push` | `deliveries/push/` |
 | `label` | `deliveries/labels/` (no action folder) |
@@ -531,7 +532,7 @@ Exit codes: 0 for success, 1 for an error (a failing file, a wrong `migrations` 
 ### 9.3 Warnings
 
 | Warning | Meaning | What to do |
-| :---- | :---- | :---- |
+| :-- | :-- | :-- |
 | `<file> was changed after it was applied: ...` | The sha1, size or mtime of an applied file is not the recorded one. The message shows both values. The script does not apply the file again | If the content changed, put it back and add a new migration. If only the mtime differs, see below |
 | `<file> is new but sorts before the already applied <file>` | A new file has a name that sorts before the last applied file. The script still applies it | Check that the order does not matter. Use the next number for new files |
 | `<file> was applied, but the file is no longer in <folder>` | The database has a row for a file that is not there | Put the file back. Do not delete migrations |
@@ -597,7 +598,6 @@ The script prints a summary, for example `rebuilt pull_requests: deleted 3, read
 
 **Keep the events.** If you recreate the database (for example with `--reset`, see 9.2), you lose `webhook_events`, and then nothing can rebuild the tables. GitHub keeps the deliveries of a webhook for only about three days. The files in `tmp/` are not a full copy. The service only misses an event if it is not running when GitHub sends it. A missed event leaves a table wrong, for example a pull request that stays `open` after it was merged. You can send a delivery again from GitHub (see 7.2), and then run the rebuild. If you have the files of the file store (see 7.2), you can load them into the table again (see 10.2).
 
-
 The tests are in `tests/test_rebuild_tables.py`. They skip when Postgres is not running.
 
 ### 10.2 Load the delivery files into `webhook_events`
@@ -623,4 +623,3 @@ The files have only what the file store saved. The `body` column therefore has t
 It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `uv run scripts/rebuild-tables.py --all`.
 
 The tests are in `tests/test_local_redelivery.py`. They write the files with the real file store, so they also check that the script reads what the service saves.
-
