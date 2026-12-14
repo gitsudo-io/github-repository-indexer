@@ -49,3 +49,10 @@ dev = [
     "ruff>=0.17.7",
     "ty>=1.4.0",
 ]
+
+# CI does not install the `embedding` extra (it needs torch), so ty cannot resolve its imports.
+[[tool.ty.overrides]]
+include = ["src/indexer/adapters/outbound/embedder_qwen3_adapter.py"]
+
+[tool.ty.overrides.rules]
+import-not-found = "ignore"
