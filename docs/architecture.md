@@ -38,7 +38,8 @@ core, and it turns the result into an HTTP response. For each request it does th
 this order:
 
 1. Read the raw body.
-2. If `INDEXER_GITHUB_WEBHOOK_SECRET` is not set, answer **503**.
+2. If `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty, answer **503**. This cannot
+   happen in normal use: the service does not start without the secret (see "Composition root").
 3. Check `X-Hub-Signature-256`. It must be the HMAC-SHA256 of the raw body, with the secret as
    the key. The check uses a constant-time compare. If the signature is missing or wrong,
    answer **401**. The service saves nothing for such a request.
@@ -113,6 +114,11 @@ planned for stage 2.
 is the one place that picks the adapters. If you do not give it a `delivery_store`, it makes a
 `DeliveryStoreFileSystemAdapter` for `settings.tmp_dir`. The listener reads the store from
 `app.state.delivery_store`, so it does not know which adapter it uses.
+
+The application also has a start-up check. A `lifespan` hook calls `require_webhook_secret`, and
+it raises `MissingWebhookSecretError` if `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty.
+The server then stops with "Application startup failed". An empty secret is the same as no
+secret, because an empty key lets anyone sign a delivery.
 
 ## Tests
 

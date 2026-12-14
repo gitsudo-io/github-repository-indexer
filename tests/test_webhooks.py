@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
 
-from indexer.app import create_app
+from indexer.app import MissingWebhookSecretError, create_app
 from indexer.config import Settings
 from indexer.webhooks import sign
 
@@ -101,6 +101,25 @@ def test_delivery_is_rejected_when_no_secret_is_set() -> None:
     client = TestClient(create_app(settings=Settings(github_webhook_secret=None)))
 
     assert post(client, PING, "ping").status_code == 503
+
+
+def test_delivery_signed_with_an_empty_secret_is_rejected() -> None:
+    """An empty secret (for example from `.envrc`) must count as not set."""
+    client = TestClient(create_app(settings=Settings(github_webhook_secret=SecretStr(""))))
+    body = json.dumps(PING).encode()
+
+    response = client.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "X-GitHub-Event": "ping",
+            "X-GitHub-Delivery": "d-empty",
+            "X-GitHub-Hook-Installation-Target-ID": "1",
+            "X-Hub-Signature-256": sign(b"", body),
+        },
+    )
+
+    assert response.status_code == 503
 
 
 def saved_names(tmp_path: Path) -> list[str]:
@@ -212,3 +231,19 @@ def test_delivery_goes_to_the_delivery_store_port() -> None:
     saved = store.deliveries[0]
     assert json.loads(saved.body) == ISSUE
     assert saved.event == "issues"
+
+
+@pytest.mark.parametrize("secret", [None, SecretStr("")])
+def test_service_does_not_start_without_a_secret(secret: SecretStr | None) -> None:
+    app = create_app(settings=Settings(github_webhook_secret=secret))
+
+    with (
+        pytest.raises(MissingWebhookSecretError, match="INDEXER_GITHUB_WEBHOOK_SECRET"),
+        TestClient(app),
+    ):
+        pass
+
+
+def test_service_starts_with_a_secret(client: TestClient) -> None:
+    with client:
+        assert client.get("/healthz").status_code == 200
