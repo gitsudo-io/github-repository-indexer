@@ -1,4 +1,4 @@
-"""Tests of `DeliveryStorePostgresAdapter` and of the `INDEXER_DELIVERY_STORE` setting.
+"""Tests of `DeliveryStorePostgresAdapter`, the default store, and the optional files.
 
 They need the compose Postgres (`podman compose up -d`) and are skipped without it.
 """
@@ -9,14 +9,16 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from fakes import InMemoryDeliveryStore
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from postgres_support import apply_migrations, fresh_database, needs_postgres
 from pydantic import SecretStr
 
-from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
-    DeliveryStoreFileSystemAdapter,
-)
 from indexer.adapters.outbound.delivery_store_postgres_adapter import DeliveryStorePostgresAdapter
+from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
+    DeliveryStoreWithCopiesAdapter,
+)
 from indexer.app import MissingDatabaseUrlError, create_app
 from indexer.config import Settings
 from indexer.webhooks import sign
@@ -32,14 +34,18 @@ def database_url() -> Generator[str]:
         yield url
 
 
-def make_client(url: str | None, tmp_path: Path, store: str = "postgres") -> TestClient:
+def make_app(url: str | None, tmp_path: Path, files: bool = False) -> FastAPI:
     settings = Settings(
         github_webhook_secret=SecretStr(SECRET),
         database_url=SecretStr(url) if url else None,
-        delivery_store=store,  # ty: ignore[invalid-argument-type]
+        save_delivery_files=files,
         tmp_dir=tmp_path,
     )
-    return TestClient(create_app(settings=settings))
+    return create_app(settings=settings)
+
+
+def make_client(url: str | None, tmp_path: Path, files: bool = False) -> TestClient:
+    return TestClient(make_app(url, tmp_path, files))
 
 
 def post(client: TestClient, body: bytes, delivery: str = "abc-123", event: str = "issues"):
@@ -61,22 +67,46 @@ def rows(url: str) -> list[tuple]:
         ).fetchall()
 
 
-def test_the_default_store_is_the_file_adapter(tmp_path: Path) -> None:
-    app = create_app(settings=Settings(tmp_dir=tmp_path))
+def test_the_service_does_not_start_without_a_database_url(tmp_path: Path) -> None:
+    with (
+        pytest.raises(MissingDatabaseUrlError, match="INDEXER_DATABASE_URL"),
+        make_client(None, tmp_path),
+    ):
+        pass
 
-    assert isinstance(app.state.delivery_store, DeliveryStoreFileSystemAdapter)
 
+def test_an_injected_store_needs_no_database_url(tmp_path: Path) -> None:
+    store = InMemoryDeliveryStore()
+    settings = Settings(github_webhook_secret=SecretStr(SECRET))
 
-def test_postgres_store_without_a_database_url_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(MissingDatabaseUrlError, match="INDEXER_DATABASE_URL"):
-        make_client(None, tmp_path)
+    with TestClient(create_app(settings=settings, delivery_store=store)) as client:
+        assert post(client, json.dumps(ISSUE).encode()).status_code == 202
+
+    assert len(store.deliveries) == 1
 
 
 @needs_postgres
-def test_postgres_store_is_picked_from_the_setting(database_url: str, tmp_path: Path) -> None:
-    client = make_client(database_url, tmp_path)
+def test_postgres_is_the_default_store(database_url: str, tmp_path: Path) -> None:
+    app = make_app(database_url, tmp_path)
 
-    assert isinstance(client.app.state.delivery_store, DeliveryStorePostgresAdapter)  # ty: ignore[missing-attribute]
+    with TestClient(app):
+        assert isinstance(app.state.delivery_store, DeliveryStorePostgresAdapter)
+
+
+@needs_postgres
+def test_files_are_saved_next_to_postgres_when_the_setting_is_on(
+    database_url: str, tmp_path: Path
+) -> None:
+    app = make_app(database_url, tmp_path, files=True)
+    body = json.dumps(ISSUE).encode()
+
+    with TestClient(app) as client:
+        assert isinstance(app.state.delivery_store, DeliveryStoreWithCopiesAdapter)
+        assert post(client, body).status_code == 202
+
+    assert [row[0] for row in rows(database_url)] == ["abc-123"]
+    folder = tmp_path / "9876" / "deliveries"
+    assert sorted(path.suffix for path in folder.iterdir()) == ["", ".json"]
 
 
 @needs_postgres

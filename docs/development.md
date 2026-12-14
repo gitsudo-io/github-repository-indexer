@@ -211,7 +211,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
 | `src/indexer/domain/` | Types of the core with no framework: `Delivery` (the headers and the body; a later change adds a subclass for each event type), `Organization`, `Repository` |
 | `src/indexer/ports/` | The ports, as `typing.Protocol`: `DeliveryStore` |
-| `src/indexer/adapters/outbound/` | The adapters of the ports: `DeliveryStoreFileSystemAdapter` (saves files in `tmp/`), `DeliveryStorePostgresAdapter` (rows in `webhook_events`), `PostgresReadinessCheck` |
+| `src/indexer/adapters/outbound/` | The adapters of the ports: `DeliveryStorePostgresAdapter` (rows in `webhook_events`), `DeliveryStoreFileSystemAdapter` (files in `tmp/`, optional), `DeliveryStoreWithCopiesAdapter` (saves to one store and then to copies), `PostgresReadinessCheck` |
 | `tests/fakes.py` | Fakes of the ports, for tests: `InMemoryDeliveryStore` |
 | `tests/` | Tests (`pytest`) |
 | `.envrc.example` | Example `direnv` file. Copy it to `.envrc` |
@@ -228,9 +228,9 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
-| `INDEXER_DELIVERY_STORE` | `file` | Where the application keeps the webhook deliveries: `file` (files in `INDEXER_TMP_DIR`) or `postgres` (table `webhook_events`, see section 7.1). `postgres` needs `INDEXER_DATABASE_URL` and a migrated database |
-| `INDEXER_TMP_DIR` | `tmp` | Folder where the application saves the webhook deliveries (see section 7) |
-| `INDEXER_DATABASE_URL` | None | The URL of Postgres, for example `postgresql://indexer:indexer@127.0.0.1:5432/indexer`. When it is set, the service makes a connection pool and `/readyz` checks Postgres. When it is not set, the service does not use Postgres |
+| `INDEXER_SAVE_DELIVERY_FILES` | `false` | When `true`, the application also saves each delivery as files in `INDEXER_TMP_DIR` (section 7), next to the row in Postgres (see 7.2). Postgres is always the main store |
+| `INDEXER_TMP_DIR` | `tmp` | Folder for the delivery files, when `INDEXER_SAVE_DELIVERY_FILES` is `true` (see 7.2) |
+| `INDEXER_DATABASE_URL` | None | The URL of Postgres, for example `postgresql://indexer:indexer@127.0.0.1:5432/indexer`. Required: the service does not start without it (section 8) |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
 ## 4. Run the application
@@ -253,11 +253,11 @@ Make sure that it works:
 
 ```sh
 curl http://127.0.0.1:8080/healthz   # {"status":"ok"}
-curl http://127.0.0.1:8080/readyz    # {"status":"ready","checks":{}}
+curl http://127.0.0.1:8080/readyz    # {"status":"ready","checks":{"postgres":true}}
 ```
 
 - `/healthz` (liveness) returns 200 while the process serves requests.
-- `/readyz` (readiness) runs a check for each service dependency, and returns 503 if one fails. There are no checks yet. The Postgres check comes with the service dependencies.
+- `/readyz` (readiness) runs a check for each service dependency, and returns 503 if one fails. There is one check today: `postgres`.
 
 The interactive API documentation is at <http://127.0.0.1:8080/docs>.
 
@@ -342,7 +342,7 @@ In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**, a
 | **Which events** | **Let me select individual events**. Select **Issues**, **Issue comments**, **Pull requests**, **Pull request review comments** and **Repositories** |
 | **Active** | On |
 
-Click **Add webhook**. GitHub sends a `ping` event at once. Make sure that the delivery has a 202 response: open the webhook, then **Recent Deliveries**. The application saves the delivery in `tmp/` (see section 7). If the response is 401, the secret on GitHub is not the same as `GITHUB_WEBHOOK_SECRET`. If the application does not start, it has no secret (see 6.1). If GitHub cannot connect, check the tunnel (see 6.2).
+Click **Add webhook**. GitHub sends a `ping` event at once. Make sure that the delivery has a 202 response: open the webhook, then **Recent Deliveries**. The application stores the delivery in Postgres (see section 7). If the response is 401, the secret on GitHub is not the same as `GITHUB_WEBHOOK_SECRET`. If the application does not start, it has no secret (see 6.1). If GitHub cannot connect, check the tunnel (see 6.2).
 
 You can also create the webhook with the [GitHub CLI](https://cli.github.com/). The command reads the secret from `GITHUB_WEBHOOK_SECRET`, so the secret does not show in your shell history:
 
@@ -362,12 +362,9 @@ To change the secret later, change it in the webhook on GitHub and in `GITHUB_WE
 
 ## 7. Test the webhook
 
-`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where the application runs, logs one line (the event type, the action, the delivery ID, the repository and the files), and returns 202. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<ms>` is the time of the save, in milliseconds since the Unix epoch. The delivery ID (`X-GitHub-Delivery`) is in the headers file. It saves two files:
+`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it stores the delivery in Postgres (the table `webhook_events`, see 7.1), logs one line (the event type, the action, the delivery ID, the repository and where the delivery is), and returns 202. The application does not log the payload, and it does not store a delivery with a wrong signature. The service does not start without `INDEXER_DATABASE_URL` (see section 8).
 
-- `<ms>` has the HTTP headers, one `name: value` line each. The names are in lower case.
-- `<ms>.json` has the body, pretty printed.
-
-If the body is not JSON, the application saves one file only. `<ms>` then has everything: the headers, a blank line, and the body as received. The application then answers 400. A redelivery has the same delivery ID. It is saved as a new entry, with a new `<ms>`, and it does not replace the first one. If a file with that millisecond exists, the application uses the next millisecond. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. With `INDEXER_DELIVERY_STORE=postgres`, the application stores the delivery in the database instead (section 7.1).
+To keep a copy of each delivery as files, set `INDEXER_SAVE_DELIVERY_FILES=true` (see 7.2). Postgres stays the main store.
 
 | Response | Meaning |
 | :---- | :---- |
@@ -389,26 +386,36 @@ curl -X POST http://127.0.0.1:8080/webhooks/github \
   -H "X-Hub-Signature-256: $SIG" -d "$BODY"
 ```
 
-The application then saves the delivery as `tmp/0/deliveries/<ms>` and `tmp/0/deliveries/<ms>.json`. Without the `X-Hub-Signature-256` header, the application answers 401.
+The application then stores the delivery (look at the row, see 7.1). Without the `X-Hub-Signature-256` header, the application answers 401.
 
-### 7.1 Store the deliveries in Postgres
+### 7.1 Deliveries in Postgres
 
-By default the application saves the deliveries as files. To use Postgres, start it (section 8), apply the migrations (section 9), and set these in `.envrc`:
-
-```sh
-export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer
-export INDEXER_DELIVERY_STORE=postgres
-```
-
-Each delivery is then one row of `webhook_events`. The key is the delivery ID, so a redelivery does not add a row, and the first one stays. Look at the rows with `psql` (section 8):
+Each delivery is one row of `webhook_events`. Start Postgres (section 8), apply the migrations (section 9), and set `INDEXER_DATABASE_URL` in `.envrc`. The key of the table is the delivery ID (`X-GitHub-Delivery`), so a redelivery does not add a row, and the first one stays. Look at the rows with `psql` (section 8):
 
 ```sql
 SELECT delivery_id, target_id, event, action, status, received_at FROM webhook_events ORDER BY received_at DESC LIMIT 10;
 ```
 
-If `INDEXER_DELIVERY_STORE=postgres` and `INDEXER_DATABASE_URL` is not set, the application does not start.
+If `INDEXER_DATABASE_URL` is not set, the application does not start.
 
-### 7.2 Check the webhook with `gh api`
+### 7.2 Keep a copy as files
+
+For debugging, you can also save each delivery as files. Set this in `.envrc`:
+
+```sh
+export INDEXER_SAVE_DELIVERY_FILES=true
+```
+
+The application then saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where it runs, in addition to the row. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<ms>` is the time of the save, in milliseconds since the Unix epoch. The delivery ID is in the headers file. It saves two files:
+
+- `<ms>` has the HTTP headers, one `name: value` line each. The names are in lower case.
+- `<ms>.json` has the body, pretty printed.
+
+If the body is not JSON, it saves one file only. `<ms>` then has everything: the headers, a blank line, and the body as received. The application then answers 400. A redelivery is saved as a new entry, with a new `<ms>`, and it does not replace the first one. If a file with that millisecond exists, the application uses the next millisecond. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place.
+
+The files are a copy. If saving them fails (for example the disk is full), the application logs the error and goes on, and the delivery is still in Postgres. If Postgres fails, the application answers with an error, and GitHub can send the delivery again.
+
+### 7.3 Check the webhook with `gh api`
 
 These commands use the [GitHub CLI](https://cli.github.com/) (`brew install gh`, then `gh auth login`). Set the repository and the webhook ID first:
 
@@ -457,13 +464,13 @@ Connect with `psql`:
 podman compose exec postgres psql -U indexer -d indexer
 ```
 
-Tell the application where Postgres is. In `.envrc` (see `.envrc.example`):
+Tell the application where Postgres is. The application needs it and does not start without it. In `.envrc` (see `.envrc.example`):
 
 ```sh
 export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer
 ```
 
-Run `direnv allow`, then start the application. `GET /readyz` now has a `postgres` check:
+Run `direnv allow`, then start the application. `GET /readyz` has a `postgres` check:
 
 ```sh
 curl -i localhost:8080/readyz   # 200 {"status":"ready","checks":{"postgres":true}}
