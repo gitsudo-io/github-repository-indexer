@@ -141,5 +141,5 @@ With `INDEXER_DATABASE_URL` set, `create_app` makes one `AsyncConnectionPool` (p
 - No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
   case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- No schema yet: no migrations and no tables. They come in stage 2.2 and 2.3.
+- The migration script exists (`scripts/migrate-db.py`) but there are no migrations and no tables yet. The first one comes in stage 2.3.
 - No job queue and no search. They come in later stages.

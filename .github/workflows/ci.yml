@@ -32,6 +32,14 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --locked
+      - name: Migrate the database (empty database)
+        run: uv run scripts/migrate-db.py --strict
+        env:
+          INDEXER_DATABASE_URL: postgresql://indexer:indexer@127.0.0.1:5432/indexer
+      - name: Migrate the database again (must apply nothing and warn nothing)
+        run: uv run scripts/migrate-db.py --strict
+        env:
+          INDEXER_DATABASE_URL: postgresql://indexer:indexer@127.0.0.1:5432/indexer
       - name: Lint
         run: uv run ruff check
       - name: Format
