@@ -16,3 +16,7 @@ export INDEXER_LOG_LEVEL=info
 # The secret of the GitHub webhook. It comes from GITHUB_WEBHOOK_SECRET in your environment.
 # Required: the service does not start if it is not set or is empty.
 export INDEXER_GITHUB_WEBHOOK_SECRET="${GITHUB_WEBHOOK_SECRET:-}"
+
+# Postgres from docker-compose.yml (podman compose up -d). If it is not set,
+# the service does not use Postgres.
+export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer

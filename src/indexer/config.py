@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     log_level: LogLevel = "info"
     github_webhook_secret: SecretStr | None = None
     tmp_dir: Path = Path("tmp")
+    database_url: SecretStr | None = None
 
 
 @lru_cache

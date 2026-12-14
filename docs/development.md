@@ -205,10 +205,11 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `docs/architecture.md` | How the code is built: the webhook listener, the domain model and the store |
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
+| `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
 | `src/indexer/domain/` | Types of the core with no framework: `Delivery` (the headers and the body; a later change adds a subclass for each event type), `Organization`, `Repository` |
 | `src/indexer/ports/` | The ports, as `typing.Protocol`: `DeliveryStore` |
-| `src/indexer/adapters/outbound/` | The adapters of the ports: `DeliveryStoreFileSystemAdapter` (saves files in `tmp/`) |
+| `src/indexer/adapters/outbound/` | The adapters of the ports: `DeliveryStoreFileSystemAdapter` (saves files in `tmp/`), `PostgresReadinessCheck` |
 | `tests/fakes.py` | Fakes of the ports, for tests: `InMemoryDeliveryStore` |
 | `tests/` | Tests (`pytest`) |
 | `.envrc.example` | Example `direnv` file. Copy it to `.envrc` |
@@ -226,6 +227,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
 | `INDEXER_TMP_DIR` | `tmp` | Folder where the application saves the webhook deliveries (see section 7) |
+| `INDEXER_DATABASE_URL` | None | The URL of Postgres, for example `postgresql://indexer:indexer@127.0.0.1:5432/indexer`. When it is set, the service makes a connection pool and `/readyz` checks Postgres. When it is not set, the service does not use Postgres |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
 ## 4. Run the application
@@ -413,3 +415,40 @@ gh api "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>"
 # Send a delivery again
 gh api -X POST "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>/attempts"
 ```
+
+## 8. Services: Postgres
+
+`docker-compose.yml` starts the services that the application needs. Today it has one: Postgres 17. The settings are for local development only (user, password and database are all `indexer`). The port is bound to `127.0.0.1`.
+
+Make sure that Podman runs (`podman machine start` on macOS, see 1.4). Then:
+
+```sh
+podman compose up -d        # start Postgres; the data stays in the volume `postgres-data`
+podman compose ps           # the status must be "healthy"
+podman compose logs postgres
+podman compose stop         # stop; the data stays
+podman compose down         # remove the container; the data stays
+podman compose down -v      # remove the container and the data (reset the database)
+```
+
+Connect with `psql`:
+
+```sh
+podman compose exec postgres psql -U indexer -d indexer
+```
+
+Tell the application where Postgres is. In `.envrc` (see `.envrc.example`):
+
+```sh
+export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer
+```
+
+Run `direnv allow`, then start the application. `GET /readyz` now has a `postgres` check:
+
+```sh
+curl -i localhost:8080/readyz   # 200 {"status":"ready","checks":{"postgres":true}}
+```
+
+When Postgres is stopped, `/readyz` returns 503 and `"postgres": false`. The application still starts and `/healthz` stays green. After Postgres comes back, the pool reconnects with a back-off, so `/readyz` can stay red for up to about 15 seconds.
+
+The tests with the `postgres` marker in `tests/test_postgres.py` use this Postgres. They are skipped when it is not running. To use another database, set `INDEXER_TEST_DATABASE_URL`.
