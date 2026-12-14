@@ -57,6 +57,8 @@ def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> Non
         "title": ("text", "NO"),
         "body": ("text", "YES"),
         "state": ("text", "NO"),
+        "created_at": ("timestamp with time zone", "NO"),
+        "updated_at": ("timestamp with time zone", "NO"),
     }
 
 
@@ -81,27 +83,36 @@ def test_a_repository_rejects_another_visibility(conn: psycopg.Connection) -> No
 
 def test_a_pull_request_needs_a_repository(conn: psycopg.Connection) -> None:
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
-        conn.execute("INSERT INTO pull_requests VALUES (100, 99, 1, 'Title', NULL, 'open')")
+        conn.execute(
+            "INSERT INTO pull_requests VALUES (100, 99, 1, 'Title', NULL, 'open', now(), now())"
+        )
 
 
 def test_a_pull_request_may_have_no_body(conn: psycopg.Connection) -> None:
     add_repository(conn)
 
-    conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open')")
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open', now(), now())"
+    )
 
 
 @pytest.mark.parametrize("state", ["open", "closed"])
 def test_a_pull_request_accepts_each_state(conn: psycopg.Connection, state: str) -> None:
     add_repository(conn)
 
-    conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', 'Text', %s)", (state,))
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', 'Text', %s, now(), now())",
+        (state,),
+    )
 
 
 def test_a_pull_request_rejects_another_state(conn: psycopg.Connection) -> None:
     add_repository(conn)
 
     with pytest.raises(psycopg.errors.CheckViolation):
-        conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'merged')")
+        conn.execute(
+            "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'merged', now(), now())"
+        )
 
 
 def test_the_number_of_a_pull_request_is_unique_in_its_repository(
@@ -109,11 +120,17 @@ def test_the_number_of_a_pull_request_is_unique_in_its_repository(
 ) -> None:
     add_repository(conn)
     conn.execute("INSERT INTO repositories VALUES (11, 1, 'other', NULL, 'private')")
-    conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open')")
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open', now(), now())"
+    )
 
-    conn.execute("INSERT INTO pull_requests VALUES (101, 11, 1, 'Same number', NULL, 'open')")
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (101, 11, 1, 'Same number', NULL, 'open', now(), now())"
+    )
     with pytest.raises(psycopg.errors.UniqueViolation):
-        conn.execute("INSERT INTO pull_requests VALUES (102, 10, 1, 'Again', NULL, 'open')")
+        conn.execute(
+            "INSERT INTO pull_requests VALUES (102, 10, 1, 'Again', NULL, 'open', now(), now())"
+        )
 
 
 def test_an_owner_with_repositories_cannot_be_deleted(conn: psycopg.Connection) -> None:
@@ -121,3 +138,27 @@ def test_an_owner_with_repositories_cannot_be_deleted(conn: psycopg.Connection) 
 
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         conn.execute("DELETE FROM repository_owners WHERE id = 1")
+
+
+@pytest.mark.parametrize("column", ["created_at", "updated_at"])
+def test_a_pull_request_needs_both_times(conn: psycopg.Connection, column: str) -> None:
+    add_repository(conn)
+    values = {"created_at": "now()", "updated_at": "now()", column: "NULL"}
+
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        conn.execute(
+            "INSERT INTO pull_requests VALUES"
+            f" (100, 10, 1, 'Title', NULL, 'open', {values['created_at']}, {values['updated_at']})"
+        )
+
+
+def test_the_events_have_an_index_for_the_replay_of_a_repository(
+    conn: psycopg.Connection,
+) -> None:
+    row = conn.execute(
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'webhook_events'"
+        " AND indexname = 'webhook_events_target_event_action_idx'"
+    ).fetchone()
+
+    assert row is not None
+    assert "(target_id, event, action)" in row[0]

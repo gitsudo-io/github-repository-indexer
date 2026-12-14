@@ -7,6 +7,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from postgres_support import fresh_database, load_migrate_script, needs_postgres
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 migrate_db = load_migrate_script()
 
@@ -190,3 +191,133 @@ def test_a_missing_database_url_is_an_error(
     assert run(migrations) == 2
 
     assert "INDEXER_DATABASE_URL is not set" in capsys.readouterr().err
+
+
+def answer(monkeypatch: pytest.MonkeyPatch, text: str | None) -> list[str]:
+    """Replace input(). `None` means end of input. Return the prompts that were shown."""
+    prompts: list[str] = []
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        if text is None:
+            raise EOFError
+        return text
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    return prompts
+
+
+def put_row(url: str) -> None:
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("CREATE TABLE keep (id int)")
+        conn.execute("INSERT INTO keep VALUES (1)")
+
+
+def test_reset_with_yes_drops_and_creates_the_database_and_runs_the_migrations(
+    database_url: str,
+    migrations: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(migrations)
+    put_row(database_url)
+    capsys.readouterr()
+    answer(monkeypatch, " yes \n")
+
+    assert run(migrations, "--reset") == 0
+
+    out = capsys.readouterr().out
+    name = conninfo_to_dict(database_url)["dbname"]
+    assert f"dropped and created database {name}" in out
+    assert "created table migrations" in out
+    assert "applied 2, unchanged 0, warnings 0" in out
+    assert not table_exists(database_url, "keep")
+    assert applied_names(database_url) == ["0001-create-a.sql", "0002-create-b.sql"]
+
+
+def test_reset_works_with_strict(
+    database_url: str, migrations: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer(monkeypatch, "yes")
+
+    assert run(migrations, "--reset", "--strict") == 0
+
+    assert table_exists(database_url, "a")
+
+
+@pytest.mark.parametrize("text", ["no", "y", "YES", "", None])
+def test_reset_aborts_on_any_answer_but_yes(
+    text: str | None,
+    database_url: str,
+    migrations: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(migrations)
+    put_row(database_url)
+    capsys.readouterr()
+    answer(monkeypatch, text)
+
+    assert run(migrations, "--reset") == 1
+
+    assert "aborted" in capsys.readouterr().out
+    assert table_exists(database_url, "keep")
+    assert applied_names(database_url) == ["0001-create-a.sql", "0002-create-b.sql"]
+
+
+def test_reset_warning_names_the_database_the_host_and_the_port(
+    database_url: str,
+    migrations: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answer(monkeypatch, "no")
+
+    run(migrations, "--reset")
+
+    out = capsys.readouterr().out
+    info = conninfo_to_dict(database_url)
+    assert f"'{info['dbname']}'" in out
+    assert f"host {info['host']}, port {info['port']}" in out
+    assert "ALL data" in out
+
+
+def test_without_reset_nothing_asks_a_question(
+    database_url: str, migrations: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(prompt: str = "") -> str:
+        raise AssertionError("input() must not be called")
+
+    monkeypatch.setattr("builtins.input", fail)
+
+    assert run(migrations) == 0
+
+
+def test_reset_asks_before_it_changes_anything(
+    database_url: str, migrations: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[bool] = []
+
+    def check(prompt: str = "") -> str:
+        seen.append(table_exists(database_url, "migrations"))
+        return "no"
+
+    run(migrations)
+    monkeypatch.setattr("builtins.input", check)
+
+    assert run(migrations, "--reset") == 1
+
+    assert seen == [True]  # the database was still intact when the question came
+
+
+def test_reset_needs_a_database_name_in_the_url(
+    monkeypatch: pytest.MonkeyPatch, migrations: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with fresh_database() as url:
+        monkeypatch.setenv("INDEXER_DATABASE_URL", make_conninfo(url, dbname=""))
+        asked = answer(monkeypatch, "yes")
+
+        assert run(migrations, "--reset") == 2
+
+    assert "database name" in capsys.readouterr().err
+    assert asked == []

@@ -1,0 +1,30 @@
+{
+  "action": "opened",
+  "number": 9,
+  "pull_request": {
+    "id": 5823593406,
+    "number": 9,
+    "state": "open",
+    "title": "Add the GitHub data model: owners, repositories and pull requests",
+    "created_at": "2026-12-14T14:31:33Z",
+    "updated_at": "2026-12-14T14:31:33Z",
+    "closed_at": null,
+    "merged_at": null,
+    "draft": true,
+    "merged": false,
+    "body": "## Summary\nThe first tables of the GitHub data model in Postgres."
+  },
+  "repository": {
+    "id": 1495490916,
+    "name": "github-repository-indexer",
+    "full_name": "gitsudo-io/github-repository-indexer",
+    "description": "Index your GitHub repository code, issues, and PRs",
+    "private": false,
+    "visibility": "public",
+    "owner": {
+      "id": 121780924,
+      "login": "gitsudo-io",
+      "type": "Organization"
+    }
+  }
+}

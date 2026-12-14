@@ -1,9 +1,12 @@
 """Apply the SQL files in db/migrations to the database.
 
-Usage: uv run scripts/migrate-db.py [--strict] [--dir DIR]
+Usage: uv run scripts/migrate-db.py [--strict] [--dir DIR] [--reset]
 
 It reads the database URL from INDEXER_DATABASE_URL. See docs/development.md,
 section 9, for the rules.
+
+With --reset, the script first drops the database and creates it again. It
+asks the operator to type "yes" before it changes anything.
 
 Exit code: 0 when the run is complete, 1 on an error (or on a warning with --strict),
 2 when the arguments or the settings are not valid.
@@ -19,6 +22,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "db" / "migrations"
 FILE_NAME = re.compile(r"^\d{4}-[a-z0-9]+(-[a-z0-9]+)*\.sql$")
@@ -176,10 +181,37 @@ def migrate(conn: psycopg.Connection, directory: Path) -> Report:
     return report
 
 
+def confirm_reset(name: str, host: str, port: str) -> bool:
+    """Warn the operator and ask for "yes". Any other answer, or no input, gives False."""
+    print(
+        f"WARNING: --reset will DROP the database '{name}' on host {host}, port {port}.\n"
+        "ALL data in this database will be lost."
+    )
+    try:
+        answer = input("Type 'yes' to continue: ")
+    except EOFError:
+        return False
+    return answer.strip() == "yes"
+
+
+def reset_database(url: str, name: str) -> None:
+    """Drop the database and create it again. It connects to the database `postgres`."""
+    identifier = sql.Identifier(name)
+    with psycopg.connect(make_conninfo(url, dbname="postgres"), autocommit=True) as admin:
+        admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(identifier))
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(identifier))
+    print(f"dropped and created database {name}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--strict", action="store_true", help="exit with 1 on a warning")
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="folder of the .sql files")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="drop the database and create it again (asks for confirmation)",
+    )
     args = parser.parse_args(argv)
 
     url = os.environ.get("INDEXER_DATABASE_URL")
@@ -189,8 +221,21 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dir.is_dir():
         print(f"error: {args.dir} is not a folder", file=sys.stderr)
         return 2
+    info = conninfo_to_dict(url)
+    name = str(info.get("dbname") or "")
+    if args.reset and not name:
+        print("error: --reset needs a database name in INDEXER_DATABASE_URL", file=sys.stderr)
+        return 2
+
+    if args.reset and not confirm_reset(
+        name, str(info.get("host") or "(default)"), str(info.get("port") or "5432")
+    ):
+        print("aborted")
+        return 1
 
     try:
+        if args.reset:
+            reset_database(url, name)
         with psycopg.connect(url, autocommit=True) as conn:
             report = migrate(conn, args.dir)
     except MigrationError as error:
@@ -198,6 +243,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except psycopg.OperationalError as error:
         print(f"error: cannot connect to Postgres: {error}", file=sys.stderr)
+        return 1
+    except psycopg.Error as error:
+        print(f"error: {error_text(error)}", file=sys.stderr)
         return 1
 
     print(f"applied {report.applied}, unchanged {report.unchanged}, warnings {report.warnings}")

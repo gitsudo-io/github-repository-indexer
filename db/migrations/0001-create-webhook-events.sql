@@ -15,3 +15,6 @@ CREATE TABLE webhook_events (
 );
 
 CREATE INDEX webhook_events_target_received_idx ON webhook_events (target_id, received_at);
+
+-- For the replay of the events of one repository: the events of a kind, and of an action.
+CREATE INDEX webhook_events_target_event_action_idx ON webhook_events (target_id, event, action);

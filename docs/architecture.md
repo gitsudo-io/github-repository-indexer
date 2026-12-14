@@ -204,8 +204,8 @@ runs the same contract tests.
 ## The GitHub data model in Postgres
 
 Three tables keep the GitHub data that the service indexes. The `id` columns are the numeric IDs
-that GitHub gives. They do not change when something is renamed, so they are the keys. Nothing
-writes to these tables yet.
+that GitHub gives. They do not change when something is renamed, so they are the keys. They are
+projections of the events (see "Projections").
 
 ```mermaid
 erDiagram
@@ -231,6 +231,8 @@ erDiagram
         text title
         text body "can be NULL"
         text state "open or closed"
+        timestamptz created_at
+        timestamptz updated_at "of the pull request on GitHub"
     }
 ```
 
@@ -238,17 +240,48 @@ erDiagram
 | :---- | :---- | :---- |
 | `repository_owners` | `id`, `name`, `type` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...) |
 | `repositories` | `id`, `owner_id`, `name`, `description`, `visibility` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`) |
-| `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`) |
+| `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
 
 Migrations `0002-create-repository-owners-and-repositories.sql` and
 `0003-create-pull-requests.sql` make them. There is no `ON DELETE` rule: a foreign key stops the
 delete of a row that others use. A pull request that was merged has the state `closed`: the
 `merged` flag of GitHub is not stored yet.
 
+## Projections: tables from the events
+
+The events in `webhook_events` are the source of truth. A table of the data model is a
+projection: it can be deleted and made again from the events at any time. This is event
+sourcing. The first projection is `pull_requests`.
+
+```mermaid
+flowchart LR
+    events[("webhook_events<br/>(source of truth)")] -->|"pull_request events,<br/>oldest updated_at first"| parse["parse_pull_request_event<br/>(domain)"]
+    parse --> snapshot["PullRequestSnapshot"]
+    snapshot --> owners[("repository_owners")]
+    snapshot --> repos[("repositories")]
+    snapshot -->|"only if updated_at<br/>is not older than the row"| prs[("pull_requests")]
+```
+
+- `parse_pull_request_event` (in `domain/pull_request_snapshot.py`) turns the payload of a
+  `pull_request` event into a `PullRequestSnapshot`: the pull request, its repository and the
+  owner. It raises `InvalidPullRequestEventError` for a payload that lacks a field.
+- Each `pull_request` event has the whole pull request. So an event is a snapshot, and a
+  projection only has to keep the newest one for each pull request.
+- The row has `created_at` and `updated_at` from GitHub. The upsert has
+  `WHERE EXCLUDED.updated_at >= pull_requests.updated_at`: an event that is older than the row
+  changes nothing, so the order of arrival does not matter. For two events with the same
+  `updated_at` (the time has a resolution of one second), the one that arrived last wins.
+- `scripts/rebuild-tables.py --table pull_requests` deletes the rows and replays the events in
+  one transaction (see `docs/development.md`, section 10). It is the only code that writes the
+  table today. A live projector that updates the table when an event arrives can reuse the
+  parser and the same upsert.
+- A projection can only be as complete as the events. If the service was not running when GitHub
+  sent an event, the event is missing, and the table is wrong until the delivery is sent again.
+
 ## What is not here yet
 
 - No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
   case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- Nothing reads `webhook_events`, and its `status` never changes from `received`. Nothing writes to the data model tables (`repository_owners`, `repositories`, `pull_requests`). The job queue and the worker come in stage 3.
+- Nothing updates the data model tables when an event arrives: only `scripts/rebuild-tables.py` writes `pull_requests` (and the owners and the repositories that it needs). The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
 - No job queue and no search. They come in later stages.
