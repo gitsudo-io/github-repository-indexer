@@ -206,6 +206,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `scripts/migrate-db.py` | Applies the SQL files of `db/migrations/`. See section 9 |
+| `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.1 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
@@ -561,7 +562,32 @@ How the replay works:
 
 The script prints a summary, for example `rebuilt pull_requests: deleted 3, read 10 events, applied 10, older 0, invalid 0`. Here "older" is the number of events that were not applied because the row was newer. Exit codes: 0 for success, 1 for an error, 2 when the arguments or `INDEXER_DATABASE_URL` are not valid.
 
-**Keep the events.** If you recreate the database (for example with `--reset`, see 9.2), you lose `webhook_events`, and then nothing can rebuild the tables. GitHub keeps the deliveries of a webhook for only about three days. The files in `tmp/` are not a full copy. The service only misses an event if it is not running when GitHub sends it. A missed event leaves a table wrong, for example a pull request that stays `open` after it was merged. You can send a delivery again from GitHub (see 7.2), and then run the rebuild.
+**Keep the events.** If you recreate the database (for example with `--reset`, see 9.2), you lose `webhook_events`, and then nothing can rebuild the tables. GitHub keeps the deliveries of a webhook for only about three days. The files in `tmp/` are not a full copy. The service only misses an event if it is not running when GitHub sends it. A missed event leaves a table wrong, for example a pull request that stays `open` after it was merged. You can send a delivery again from GitHub (see 7.2), and then run the rebuild. If you have the files of the file store (see 7.2), you can load them into the table again (see 10.1).
+
 
 The tests are in `tests/test_rebuild_tables.py`. They skip when Postgres is not running.
+
+### 10.1 Load the delivery files into `webhook_events`
+
+If `INDEXER_SAVE_DELIVERY_FILES=true` was on, the file store has a copy of each delivery in `tmp/<repository id>/deliveries/`. The script `scripts/local-redelivery.py` reads those files and inserts the deliveries directly into `webhook_events`. It sends nothing to the service and nothing to GitHub.
+
+```sh
+uv run scripts/local-redelivery.py --dry-run     # read the files, show the numbers, insert nothing
+uv run scripts/local-redelivery.py               # insert
+uv run scripts/local-redelivery.py --repo-id 1495490916   # only one repository
+uv run scripts/local-redelivery.py --tmp-dir /path/to/tmp # another folder (default: INDEXER_TMP_DIR, or tmp)
+```
+
+How it works:
+
+- It reads the files in all the folders of `deliveries/` (`pull_requests/<action>/`, `push/`, `other/`, and the files of older versions in `deliveries/` itself). It puts the deliveries in the order of the number in the file name, which is the time of the save in milliseconds. That time becomes `received_at`.
+- The insert is idempotent, like the service. A delivery that is in the table already (same `X-GitHub-Delivery`) does not change, and the oldest file of a delivery wins. So you can run the script again, and a redelivery that was saved twice gives one row.
+- All inserts happen in one transaction. A file that cannot be read (for example it has no delivery ID) is skipped with a warning, and the other files are loaded.
+- It does not check the signature again. The service did that before it saved the files.
+
+The files have only what the file store saved. The `body` column therefore has the JSON text as saved (pretty printed), not the exact bytes that GitHub sent. The column `payload` is the same JSON, so the rebuild of a table gives the same result.
+
+It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `scripts/rebuild-tables.py`.
+
+The tests are in `tests/test_local_redelivery.py`. They write the files with the real file store, so they also check that the script reads what the service saves.
 
