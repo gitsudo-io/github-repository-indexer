@@ -5,7 +5,7 @@
 
 ## Context
 
-We need a way to make and change the schema, to apply it in tests and CI, and to see what a database has. We want few dependencies and migrations that a person can read. A database that was migrated must stay known: each person and each environment must be able to tell which changes it has.
+We need a way to make and change the schema, to apply it in tests and CI, and to see what a database has. We want few dependencies and migrations that a person can read. We must be able to see which migrations each database has applied, on every developer machine and in every environment.
 
 ## Decision
 
