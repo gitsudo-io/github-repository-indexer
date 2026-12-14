@@ -17,3 +17,15 @@ CREATE TABLE pull_requests (
     updated_at    timestamptz NOT NULL,
     UNIQUE (repository_id, number)
 );
+
+-- The labels of the pull requests: a many-to-many association. A pull request has many labels,
+-- and a label is on many pull requests. The projection of a pull request replaces its rows here
+-- with the `labels` list of the event. The primary key finds the labels of a pull request. The
+-- index finds the pull requests of a label.
+CREATE TABLE pull_request_labels (
+    pull_request_id bigint NOT NULL REFERENCES pull_requests (id),
+    label_id        bigint NOT NULL REFERENCES labels (id),
+    PRIMARY KEY (pull_request_id, label_id)
+);
+
+CREATE INDEX pull_request_labels_label_id_idx ON pull_request_labels (label_id);

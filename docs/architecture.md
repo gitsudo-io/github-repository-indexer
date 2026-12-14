@@ -217,6 +217,8 @@ erDiagram
     repository_owners ||--o{ repositories : owns
     repositories ||--o{ labels : has
     repositories ||--o{ pull_requests : has
+    pull_requests ||--o{ pull_request_labels : has
+    labels ||--o{ pull_request_labels : "is on"
 
     repository_owners {
         bigint id PK
@@ -239,6 +241,10 @@ erDiagram
         text color "six hexadecimal digits"
         text description "can be NULL"
     }
+    pull_request_labels {
+        bigint pull_request_id PK, FK
+        bigint label_id PK, FK
+    }
     pull_requests {
         bigint id PK
         bigint repository_id FK
@@ -256,10 +262,12 @@ erDiagram
 | `repository_owners` | `id`, `name`, `type`, `updated_at` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...). `updated_at` is the time of the newest event that wrote the row |
 | `repositories` | `id`, `owner_id`, `name`, `description`, `visibility`, `updated_at` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`). `updated_at` is the time of the newest event that wrote the row |
 | `labels` | `id`, `repository_id`, `name`, `color`, `description` | `repository_id` references `repositories`. `(repository_id, name)` is unique. `description` can be NULL. The table has no `updated_at`: an event of the type `label` has no time of its own, so the projection will use only the `labels` list of the `pull_request` events (each has the full list, and the time of the pull request guards it) |
+| `pull_request_labels` | `pull_request_id`, `label_id` | The many-to-many association of pull requests and labels. `(pull_request_id, label_id)` is the primary key. Both columns are foreign keys. An index on `label_id` finds the pull requests of a label |
 | `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
 
 Migrations `0002-create-repository-owners-and-repositories.sql`,
-`0003-create-labels.sql` and `0004-create-pull-requests.sql` make them. There is no `ON DELETE` rule: a foreign key stops the
+`0003-create-labels.sql` and `0004-create-pull-requests.sql` make them (`0004` makes
+`pull_request_labels` too). There is no `ON DELETE` rule: a foreign key stops the
 delete of a row that others use. A pull request that was merged has the state `closed`: the
 `merged` flag of GitHub is not stored yet.
 

@@ -94,6 +94,58 @@ def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> Non
     }
 
 
+def add_pull_request_and_label(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open', now(), now())"
+    )
+    conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL)")
+
+
+def test_pull_request_labels_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "pull_request_labels") == {
+        "pull_request_id": ("bigint", "NO"),
+        "label_id": ("bigint", "NO"),
+    }
+
+
+def test_a_pull_request_has_many_labels_and_a_label_many_pull_requests(
+    conn: psycopg.Connection,
+) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (101, 10, 2, 'Other', NULL, 'open', now(), now())"
+    )
+    conn.execute("INSERT INTO labels VALUES (6, 10, 'docs', '0075ca', NULL)")
+    for pull_request_id, label_id in ((100, 5), (100, 6), (101, 5)):
+        conn.execute("INSERT INTO pull_request_labels VALUES (%s, %s)", (pull_request_id, label_id))
+
+    rows = conn.execute("SELECT pull_request_id, label_id FROM pull_request_labels ORDER BY 1, 2")
+    assert rows.fetchall() == [(100, 5), (100, 6), (101, 5)]
+
+
+def test_a_label_is_on_a_pull_request_only_once(conn: psycopg.Connection) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+
+
+def test_a_pull_request_label_needs_a_pull_request_and_a_label(conn: psycopg.Connection) -> None:
+    add_pull_request_and_label(conn)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO pull_request_labels VALUES (999, 5)")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO pull_request_labels VALUES (100, 999)")
+
+
+def test_a_label_on_a_pull_request_cannot_be_deleted(conn: psycopg.Connection) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("DELETE FROM labels WHERE id = 5")
+
+
 def test_a_repository_needs_an_owner(conn: psycopg.Connection) -> None:
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         conn.execute("INSERT INTO repositories VALUES (10, 99, 'indexer', NULL, 'public', now())")
