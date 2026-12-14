@@ -1,19 +1,14 @@
 """Tests of scripts/migrate-db.py, each with a fresh database (needs the compose Postgres)."""
 
-import importlib.util
 import os
 from collections.abc import Generator
 from pathlib import Path
 
 import psycopg
 import pytest
-from postgres_support import fresh_database, needs_postgres
+from postgres_support import fresh_database, load_migrate_script, needs_postgres
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "migrate-db.py"
-spec = importlib.util.spec_from_file_location("migrate_db", SCRIPT)
-assert spec is not None and spec.loader is not None
-migrate_db = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(migrate_db)
+migrate_db = load_migrate_script()
 
 pytestmark = needs_postgres
 

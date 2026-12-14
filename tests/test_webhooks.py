@@ -7,6 +7,9 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
 
+from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
+    DeliveryStoreFileSystemAdapter,
+)
 from indexer.app import MissingWebhookSecretError, create_app
 from indexer.config import Settings
 from indexer.webhooks import sign
@@ -18,8 +21,9 @@ ISSUE = {"action": "opened", "issue": {"number": 7}, "repository": {"full_name":
 
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
-    settings = Settings(github_webhook_secret=SecretStr(SECRET), tmp_dir=tmp_path)
-    return TestClient(create_app(settings=settings))
+    settings = Settings(github_webhook_secret=SecretStr(SECRET))
+    store = DeliveryStoreFileSystemAdapter(tmp_path)  # these tests look at the files
+    return TestClient(create_app(settings=settings, delivery_store=store))
 
 
 def post(

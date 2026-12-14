@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     github_webhook_secret: SecretStr | None = None
     tmp_dir: Path = Path("tmp")
     database_url: SecretStr | None = None
+    save_delivery_files: bool = False
 
 
 @lru_cache

@@ -14,7 +14,8 @@ class DeliveryStore(Protocol):
     async def save(self, delivery: Delivery) -> list[str]:
         """Save the delivery and return where it is now (for the log).
 
-        Each call keeps the delivery. GitHub sends a redelivery with the same IDs, and a
-        second `save` of it adds another entry. It does not replace the first one.
+        GitHub sends a redelivery with the same delivery ID. What `save` does with it is a
+        choice of the adapter: the file adapter and the in-memory fake keep it as another
+        entry, and the Postgres adapter is idempotent (it keeps the first one).
         """
         ...

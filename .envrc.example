@@ -17,6 +17,9 @@ export INDEXER_LOG_LEVEL=info
 # Required: the service does not start if it is not set or is empty.
 export INDEXER_GITHUB_WEBHOOK_SECRET="${GITHUB_WEBHOOK_SECRET:-}"
 
-# Postgres from docker-compose.yml (podman compose up -d). If it is not set,
-# the service does not use Postgres.
+# Postgres from docker-compose.yml (podman compose up -d). Required: the service does not
+# start without it. Run `uv run scripts/migrate-db.py` once to make the tables.
 export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer
+
+# Also save each delivery as files in tmp/ (a copy for debugging; Postgres stays the main store).
+# export INDEXER_SAVE_DELIVERY_FILES=true

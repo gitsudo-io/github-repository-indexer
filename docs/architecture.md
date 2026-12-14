@@ -13,10 +13,15 @@ FastAPI, files or databases. It talks to the outside through ports, which are
 GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ──▶ DeliveryStore (port)
                                                  inbound           │
                                                  adapter           ▼
-                                                           DeliveryStoreFileSystemAdapter
-                                                                   │
-                                                                   ▼
-                                                  tmp/{target id}/deliveries/{ms}[.json]
+                                                    DeliveryStorePostgresAdapter ──▶ webhook_events
+                                                           │
+                                          (only with INDEXER_SAVE_DELIVERY_FILES=true,
+                                           through DeliveryStoreWithCopiesAdapter)
+                                                           ▼
+                                           DeliveryStoreFileSystemAdapter
+                                                           │
+                                                           ▼
+                                          tmp/{target id}/deliveries/{ms}[.json]
 ```
 
 | Part | Kind | Where |
@@ -24,7 +29,9 @@ GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ─�
 | `webhooks.py` | Inbound adapter (HTTP) | `src/indexer/webhooks.py` |
 | `Delivery`, `Organization`, `Repository` | Domain model | `src/indexer/domain/` |
 | `DeliveryStore` | Port (outbound) | `src/indexer/ports/delivery_store.py` |
-| `DeliveryStoreFileSystemAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/delivery_store_filesystem_adapter.py` |
+| `DeliveryStorePostgresAdapter` | Adapter (outbound), the main store | `src/indexer/adapters/outbound/delivery_store_postgres_adapter.py` |
+| `DeliveryStoreFileSystemAdapter` | Adapter (outbound), optional copy | `src/indexer/adapters/outbound/delivery_store_filesystem_adapter.py` |
+| `DeliveryStoreWithCopiesAdapter` | Adapter (outbound), saves to one store and then to copies | `src/indexer/adapters/outbound/delivery_store_with_copies_adapter.py` |
 | `create_app` | Composition root | `src/indexer/app.py` |
 
 Dependencies point inwards. The domain imports nothing from the other parts. A port imports
@@ -89,11 +96,12 @@ class DeliveryStore(Protocol):
 ```
 
 - `save` returns where the delivery is now. The listener puts it in the log.
-- Each `save` keeps the delivery. GitHub sends a redelivery with the same `X-GitHub-Delivery`
-  ID. A second `save` of it adds another entry. It does not replace the first one.
+- GitHub sends a redelivery with the same `X-GitHub-Delivery` ID. What `save` does with it is a
+  choice of the adapter. The file adapter and the in-memory fake add another entry. The Postgres
+  adapter is idempotent: it keeps the first row and returns the same location.
 - An adapter matches the port by its shape. It does not inherit from it.
 
-`DeliveryStoreFileSystemAdapter(root)` is the only adapter today. It saves a delivery to
+There are three adapters. `DeliveryStoreFileSystemAdapter(root)` saves a delivery to
 `{root}/{target id}/deliveries/`. `{ms}` is the time of the save, in milliseconds since the
 Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
 with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore
@@ -105,19 +113,41 @@ gets its own files:
 | Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
-git-ignored. The file adapter is for development. A Postgres adapter for the same port is
-planned for stage 2.
+git-ignored. The file adapter is for development: it is a copy, and it is off by default.
+
+`DeliveryStorePostgresAdapter(pool)` saves a delivery as one row of the table `webhook_events`
+(migration `0001-create-webhook-events.sql`). `delivery_id` is the primary key, and the insert
+uses `ON CONFLICT DO NOTHING`, so a redelivery changes nothing. The columns:
+
+| Column | Contents |
+| :---- | :---- |
+| `delivery_id` | `X-GitHub-Delivery` (primary key) |
+| `target_id` | `X-GitHub-Hook-Installation-Target-ID` (the repository ID for a repository webhook) |
+| `event`, `action` | `X-GitHub-Event`, and `action` from the payload when there is one |
+| `headers` | All the headers as `jsonb`, names in lower case |
+| `body` | The body as received (`bytea`) |
+| `payload` | The body as `jsonb`. It is NULL when the body is not JSON, or has the character U+0000 (`jsonb` cannot hold it) |
+| `received_at`, `status` | `now()` and `received`. `status` is `received`, `processed` or `failed` (the last two are for stage 3) |
+
+`DeliveryStoreWithCopiesAdapter(primary, copies)` saves to `primary` and then to each store in
+`copies`. The primary store is the one that counts: if it fails, `save` fails, and GitHub can send
+the delivery again. If a copy fails, the adapter logs the error and goes on. `save` returns the
+locations of the primary store first, then those of the copies that worked.
 
 ## Composition root
 
 `create_app(settings, readiness_checks, delivery_store)` in `app.py` builds the application. It
-is the one place that picks the adapters. If you do not give it a `delivery_store`, it makes a
-`DeliveryStoreFileSystemAdapter` for `settings.tmp_dir`. The listener reads the store from
+is the one place that picks the adapters. If you do not give it a `delivery_store`, the
+`lifespan` hook makes the default at start-up: `DeliveryStorePostgresAdapter` on the shared pool.
+With `INDEXER_SAVE_DELIVERY_FILES=true`, it wraps it in a `DeliveryStoreWithCopiesAdapter` that
+also saves the files of `INDEXER_TMP_DIR`. The listener reads the store from
 `app.state.delivery_store`, so it does not know which adapter it uses.
 
-The application also has a start-up check. A `lifespan` hook calls `require_webhook_secret`, and
+The application also has start-up checks. A `lifespan` hook calls `require_webhook_secret`, and
 it raises `MissingWebhookSecretError` if `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty.
-The server then stops with "Application startup failed". An empty secret is the same as no
+It raises `MissingDatabaseUrlError` if there is no store to make because `INDEXER_DATABASE_URL`
+is not set. A test that gives its own `delivery_store` does not need a database URL. The server
+then stops with "Application startup failed". An empty secret is the same as no
 secret, because an empty key lets anyone sign a delivery.
 
 ## Tests
@@ -125,7 +155,9 @@ secret, because an empty key lets anyone sign a delivery.
 | Test | What it checks |
 | :---- | :---- |
 | `tests/test_webhooks.py` | The listener: signatures, status codes, the files that it makes through the real adapter, and one test with a fake store |
-| `tests/test_delivery_store.py` | The contract of the `DeliveryStore` port. The same tests run against `InMemoryDeliveryStore` and the file adapter. It also tests the file layout. |
+| `tests/test_delivery_store.py` | The contract of the `DeliveryStore` port. The same tests run against `InMemoryDeliveryStore`, the file adapter and the Postgres adapter (skipped without Postgres). It also tests the file layout. |
+| `tests/test_delivery_store_postgres.py` | The Postgres adapter: rows, idempotence, bodies that are not JSON, the default store, and the optional files |
+| `tests/test_delivery_store_with_copies.py` | `DeliveryStoreWithCopiesAdapter`: the order, the locations, a failing copy and a failing primary store |
 | `tests/test_domain.py` | The domain types |
 | `tests/fakes.py` | `InMemoryDeliveryStore`, a fake of the port for tests |
 
@@ -134,12 +166,12 @@ runs the same contract tests.
 
 ## Postgres
 
-With `INDEXER_DATABASE_URL` set, `create_app` makes one `AsyncConnectionPool` (psycopg 3). The `lifespan` hook opens it without waiting, and closes it at shutdown. The service starts even when Postgres is down. The adapter `PostgresReadinessCheck` is a `ReadinessCheck`: it runs `SELECT 1` and returns False on any error, so `/readyz` shows `postgres: false`. Nothing else uses the pool yet. Postgres adapters of other ports will share it.
+`INDEXER_DATABASE_URL` is required. `create_app` makes one `AsyncConnectionPool` (psycopg 3). The `lifespan` hook opens it without waiting, and closes it at shutdown. The service starts even when Postgres is down. The adapter `PostgresReadinessCheck` is a `ReadinessCheck`: it runs `SELECT 1` and returns False on any error, so `/readyz` shows `postgres: false`. `DeliveryStorePostgresAdapter` and the readiness check share the pool, and Postgres adapters of other ports will share it too.
 
 ## What is not here yet
 
 - No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
   case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- The migration script exists (`scripts/migrate-db.py`) but there are no migrations and no tables yet. The first one comes in stage 2.3.
+- Only one table exists (`webhook_events`). Nothing reads it yet, and `status` never changes from `received`. The job queue and the worker come in stage 3.
 - No job queue and no search. They come in later stages.

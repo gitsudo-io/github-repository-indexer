@@ -10,6 +10,12 @@ from indexer import __version__
 from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
     DeliveryStoreFileSystemAdapter,
 )
+from indexer.adapters.outbound.delivery_store_postgres_adapter import (
+    DeliveryStorePostgresAdapter,
+)
+from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
+    DeliveryStoreWithCopiesAdapter,
+)
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
 from indexer.config import Settings, get_settings
 from indexer.health import ReadinessCheck
@@ -41,6 +47,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Stop the start-up of the service when the settings are not valid."""
     require_webhook_secret(app.state.settings)
     pool: AsyncConnectionPool | None = app.state.database_pool
+    if app.state.delivery_store is None:
+        app.state.delivery_store = make_delivery_store(app.state.settings, pool)
     if pool is not None:
         # Do not wait for Postgres: the service starts and `/readyz` shows the state.
         await pool.open()
@@ -61,6 +69,29 @@ def make_database_pool(settings: Settings) -> AsyncConnectionPool | None:
     return AsyncConnectionPool(settings.database_url.get_secret_value(), open=False)
 
 
+class MissingDatabaseUrlError(RuntimeError):
+    """The database URL is not set, so the service has nowhere to keep the deliveries."""
+
+
+def make_delivery_store(settings: Settings, pool: AsyncConnectionPool | None) -> DeliveryStore:
+    """Make the `DeliveryStore`: Postgres, and the files in `INDEXER_TMP_DIR` as an option.
+
+    With `INDEXER_SAVE_DELIVERY_FILES=true`, each delivery is also saved as files. Postgres
+    stays the main store.
+    """
+    if pool is None:
+        raise MissingDatabaseUrlError(
+            "INDEXER_DATABASE_URL is not set. "
+            "Set it (see docs/development.md, section 8) and start the service again."
+        )
+    postgres = DeliveryStorePostgresAdapter(pool)
+    if settings.save_delivery_files:
+        return DeliveryStoreWithCopiesAdapter(
+            postgres, [DeliveryStoreFileSystemAdapter(settings.tmp_dir)]
+        )
+    return postgres
+
+
 def create_app(
     settings: Settings | None = None,
     readiness_checks: dict[str, ReadinessCheck] | None = None,
@@ -68,8 +99,9 @@ def create_app(
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
-    `delivery_store` is the adapter of the `DeliveryStore` port. The default saves the
-    deliveries as files in `INDEXER_TMP_DIR`.
+    `delivery_store` is the adapter of the `DeliveryStore` port. The default is Postgres, and
+    the service does not start without `INDEXER_DATABASE_URL`. With
+    `INDEXER_SAVE_DELIVERY_FILES=true`, it also saves the files in `INDEXER_TMP_DIR`.
 
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
@@ -77,10 +109,8 @@ def create_app(
     app = FastAPI(title="GitHub repository indexer", version=__version__, lifespan=lifespan)
     app.state.settings = settings or get_settings()
     configure_logging(app.state.settings.log_level)
-    app.state.delivery_store = delivery_store or DeliveryStoreFileSystemAdapter(
-        app.state.settings.tmp_dir
-    )
     app.state.database_pool = make_database_pool(app.state.settings)
+    app.state.delivery_store = delivery_store  # None: `lifespan` makes the default store
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(
