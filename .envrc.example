@@ -12,3 +12,7 @@ source .venv/bin/activate
 export INDEXER_HOST=127.0.0.1
 export INDEXER_PORT=8080
 export INDEXER_LOG_LEVEL=info
+
+# The secret of the GitHub webhook. It comes from GITHUB_WEBHOOK_SECRET in your environment.
+# Without it, POST /webhooks/github answers 503.
+export INDEXER_GITHUB_WEBHOOK_SECRET="${GITHUB_WEBHOOK_SECRET:-}"

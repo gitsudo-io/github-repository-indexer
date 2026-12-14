@@ -2,7 +2,7 @@
 
 This document tells how to set up the tools that you need to work on the GitHub repository indexer. It assumes Linux or macOS and a standard shell (`bash` or `zsh`).
 
-The project is at an early stage. Each pull request that adds or changes a tool, a command, a setting or a service also updates this document. Later sections (the service dependencies, the tunnel and the GitHub webhook) come with the pull requests that add them. See the build plan for the order.
+The project is at an early stage. Each pull request that adds or changes a tool, a command, a setting or a service also updates this document. Later sections (the service dependencies) come with the pull requests that add them. See the build plan for the order.
 
 ## 1. Tools
 
@@ -14,7 +14,7 @@ The project is at an early stage. Each pull request that adds or changes a tool,
 | [`ty`](https://docs.astral.sh/ty/) | Latest | Python type check | `uv sync` (development dependency, see 1.3) |
 | [Podman](https://podman.io/) and a compose provider | Latest | Runs the service dependencies (Postgres, Qdrant) from `docker-compose.yml` | You (see 1.4) |
 | [`direnv`](https://direnv.net/) | Latest | Activates the virtual environment and sets the `INDEXER_` settings when you enter the project folder | You (see 1.3) |
-| A tunnel tool: [`ngrok`](https://ngrok.com/), [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), or [VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) | Latest | Lets GitHub send webhooks to the application on your computer | You (see 1.5). You need only one. `ngrok` is the default |
+| A tunnel tool: [`ngrok`](https://ngrok.com/), [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), or [VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) | Latest | Lets GitHub send webhooks to the application on your computer | You (see 1.5, and 6.2 to start the tunnel). You need only one. `ngrok` is the default |
 
 The examples use Homebrew on macOS. On Linux, use the installer script or your package manager.
 
@@ -219,6 +219,8 @@ The application reads its settings from environment variables with the `INDEXER_
 | :---- | :---- | :---- |
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
+| `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Without it, `POST /webhooks/github` answers 503. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
+| `INDEXER_TMP_DIR` | `tmp` | Folder where the application saves the webhook deliveries (see section 7) |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
 ## 4. Run the application
@@ -267,26 +269,31 @@ uv run ruff check --fix
 uv run ruff format
 ```
 
-## 6. Test the webhook
+## 6. Setting up the GitHub webhook
 
-`POST /webhooks/github` receives GitHub webhooks. For now it only prints each delivery (the headers, then the body) to the terminal where the application runs, and returns 202. Signature checks and storage come later.
+GitHub sends an event (for example a new issue) to the application as a webhook. Each delivery is signed with a secret that only GitHub and you know. The application accepts a delivery only if the signature is valid. To set this up, you need a secret, a tunnel, and the webhook on GitHub.
 
-1. Start the application on port 8080 (see section 4).
-2. Start the tunnel (see 6.1).
-3. In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**. Set **Payload URL** to `https://<tunnel host>/webhooks/github` and **Content type** to `application/json`.
-4. GitHub sends a `ping` event at once. It shows in the application's terminal. To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page.
+### 6.1 Choose the secret
 
-To test without GitHub:
+The secret is the setting `INDEXER_GITHUB_WEBHOOK_SECRET` (see section 3). Without it, `POST /webhooks/github` answers 503 and accepts nothing.
 
-```sh
-curl -X POST http://127.0.0.1:8080/webhooks/github \
-  -H 'Content-Type: application/json' -H 'X-GitHub-Event: ping' \
-  -d '{"zen": "hello"}'
-```
+1. Make a long random secret:
 
-### 6.1 Start the tunnel
+   ```sh
+   openssl rand -hex 32
+   ```
 
-Add your auth token one time. Get it from <https://dashboard.ngrok.com/get-started/your-authtoken>:
+2. Put the secret in the environment variable `GITHUB_WEBHOOK_SECRET`, for example in `~/.zshenv` or in your password manager's shell integration. Do not put it in a file of the project. `.envrc.example` already sets `INDEXER_GITHUB_WEBHOOK_SECRET` from `GITHUB_WEBHOOK_SECRET`.
+
+3. In the project folder, run `direnv allow` again (see 1.3), and start the application in the same shell (see section 4). If the application was already running, restart it. The application reads the secret one time, when it starts.
+
+Use the same value in the **Secret** field of the webhook on GitHub (see 6.3).
+
+### 6.2 Start the tunnel
+
+GitHub must reach the application through a public HTTPS URL (see 1.5). Start the application on port 8080 (see section 4). Then start the tunnel.
+
+Add your ngrok auth token one time. Get it from <https://dashboard.ngrok.com/get-started/your-authtoken>:
 
 ```sh
 ngrok config add-authtoken <token>
@@ -298,7 +305,7 @@ Start the tunnel to the application on port 8080. Use your free static domain fr
 ngrok http 8080 --url https://<static-domain>.ngrok-free.app
 ```
 
-The payload URL of the webhook is then `https://<static-domain>.ngrok-free.app/webhooks/github`. Create the webhook in the GitHub settings page (see above), with content type `application/json`.
+The payload URL of the webhook is then `https://<static-domain>.ngrok-free.app/webhooks/github`.
 
 To see the requests that reach the tunnel, use the ngrok web interface at <http://localhost:4040>, or:
 
@@ -312,7 +319,69 @@ curl -s localhost:4040/api/requests/http
 | `ERR_NGROK_105` | The auth token is not valid. Copy it again from the dashboard |
 | `ERR_NGROK_313` | A custom domain needs a paid plan. Use your static `ngrok-free.app` domain |
 
-### 6.2 Check the webhook with `gh api`
+### 6.3 Create the webhook
+
+In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**, and set:
+
+| Field | Value |
+| :---- | :---- |
+| **Payload URL** | `https://<static-domain>.ngrok-free.app/webhooks/github` |
+| **Content type** | `application/json` |
+| **Secret** | The value of `GITHUB_WEBHOOK_SECRET` (see 6.1) |
+| **SSL verification** | Enable SSL verification |
+| **Which events** | **Let me select individual events**. Select **Issues**, **Issue comments**, **Pull requests**, **Pull request review comments** and **Repositories** |
+| **Active** | On |
+
+Click **Add webhook**. GitHub sends a `ping` event at once. Make sure that the delivery has a 202 response: open the webhook, then **Recent Deliveries**. The application saves the delivery in `tmp/` (see section 7). If the response is 401, the secret on GitHub is not the same as `GITHUB_WEBHOOK_SECRET`. If the response is 503, the application has no secret. If GitHub cannot connect, check the tunnel (see 6.2).
+
+You can also create the webhook with the [GitHub CLI](https://cli.github.com/). The command reads the secret from `GITHUB_WEBHOOK_SECRET`, so the secret does not show in your shell history:
+
+```sh
+REPO=gitsudo-io/github-repository-indexer
+
+gh api "repos/$REPO/hooks" \
+  -f name=web -F active=true \
+  -f 'config[url]=https://<static-domain>.ngrok-free.app/webhooks/github' \
+  -f 'config[content_type]=json' \
+  -f "config[secret]=$GITHUB_WEBHOOK_SECRET" \
+  -f 'events[]=issues' -f 'events[]=issue_comment' -f 'events[]=pull_request' \
+  -f 'events[]=pull_request_review_comment' -f 'events[]=repository'
+```
+
+To change the secret later, change it in the webhook on GitHub and in `GITHUB_WEBHOOK_SECRET`, run `direnv allow`, and restart the application.
+
+## 7. Test the webhook
+
+`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where the application runs, logs one line (the event type, the action, the delivery ID, the repository and the files), and returns 202. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<delivery id>` is the `X-GitHub-Delivery` header. It saves two files:
+
+- `<delivery id>` has the HTTP preamble: the request line and the headers.
+- `<delivery id>.json` has the body, pretty printed.
+
+If the body is not JSON, the application saves one file only. `<delivery id>` then has everything: the preamble, a blank line, and the body as received. The application then answers 400. A redelivery has the same delivery ID, so it replaces the files. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. Storage in the database comes later.
+
+| Response | Meaning |
+| :---- | :---- |
+| 202 | The signature is valid. A `ping` event gets `{"status":"pong"}` |
+| 401 | The signature is missing or wrong |
+| 400 | The signature is valid, but the body is not a JSON object (a body that is not JSON is still saved, see above), or a header (`X-GitHub-Delivery` or `X-GitHub-Hook-Installation-Target-ID`) is missing or has characters other than letters, digits, `_` and `-` |
+| 503 | `INDEXER_GITHUB_WEBHOOK_SECRET` is not set |
+
+To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page on GitHub.
+
+To test without GitHub, sign the body with your secret:
+
+```sh
+BODY='{"zen": "hello"}'
+SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | awk '{print $NF}')"
+curl -X POST http://127.0.0.1:8080/webhooks/github \
+  -H 'Content-Type: application/json' -H 'X-GitHub-Event: ping' \
+  -H 'X-GitHub-Delivery: test-1' -H 'X-GitHub-Hook-Installation-Target-ID: 0' \
+  -H "X-Hub-Signature-256: $SIG" -d "$BODY"
+```
+
+The application then saves the delivery as `tmp/0/deliveries/test-1` and `tmp/0/deliveries/test-1.json`. Without the `X-Hub-Signature-256` header, the application answers 401.
+
+### 7.1 Check the webhook with `gh api`
 
 These commands use the [GitHub CLI](https://cli.github.com/) (`brew install gh`, then `gh auth login`). Set the repository and the webhook ID first:
 
