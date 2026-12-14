@@ -1,0 +1,21 @@
+# Services for local development. Start them with `podman compose up -d`.
+# The file also works with Docker. See docs/development.md, section 8.
+services:
+  postgres:
+    image: docker.io/library/postgres:17
+    environment:
+      POSTGRES_USER: indexer
+      POSTGRES_PASSWORD: indexer # For local development only.
+      POSTGRES_DB: indexer
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U indexer -d indexer"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

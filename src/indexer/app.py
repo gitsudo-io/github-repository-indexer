@@ -4,11 +4,13 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from psycopg_pool import AsyncConnectionPool
 
 from indexer import __version__
 from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
     DeliveryStoreFileSystemAdapter,
 )
+from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
 from indexer.config import Settings, get_settings
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
@@ -38,7 +40,25 @@ def require_webhook_secret(settings: Settings) -> None:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Stop the start-up of the service when the settings are not valid."""
     require_webhook_secret(app.state.settings)
-    yield
+    pool: AsyncConnectionPool | None = app.state.database_pool
+    if pool is not None:
+        # Do not wait for Postgres: the service starts and `/readyz` shows the state.
+        await pool.open()
+    try:
+        yield
+    finally:
+        if pool is not None:
+            await pool.close()
+
+
+def make_database_pool(settings: Settings) -> AsyncConnectionPool | None:
+    """Make the shared connection pool, or None when `INDEXER_DATABASE_URL` is not set.
+
+    The pool is closed here and opened in `lifespan`. The Postgres adapters share it.
+    """
+    if settings.database_url is None:
+        return None
+    return AsyncConnectionPool(settings.database_url.get_secret_value(), open=False)
 
 
 def create_app(
@@ -52,7 +72,7 @@ def create_app(
     deliveries as files in `INDEXER_TMP_DIR`.
 
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
-    There are none yet; Postgres (and later Qdrant) checks come with the services.
+    When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
     """
     app = FastAPI(title="GitHub repository indexer", version=__version__, lifespan=lifespan)
     app.state.settings = settings or get_settings()
@@ -60,7 +80,12 @@ def create_app(
     app.state.delivery_store = delivery_store or DeliveryStoreFileSystemAdapter(
         app.state.settings.tmp_dir
     )
+    app.state.database_pool = make_database_pool(app.state.settings)
     app.state.readiness_checks = dict(readiness_checks or {})
+    if app.state.database_pool is not None:
+        app.state.readiness_checks.setdefault(
+            "postgres", PostgresReadinessCheck(app.state.database_pool)
+        )
     app.include_router(health_router)
     app.include_router(webhooks_router)
     return app

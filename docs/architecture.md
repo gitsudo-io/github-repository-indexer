@@ -132,9 +132,14 @@ secret, because an empty key lets anyone sign a delivery.
 To add an adapter for a port, add it to the fixture in `tests/test_delivery_store.py`. It then
 runs the same contract tests.
 
+## Postgres
+
+With `INDEXER_DATABASE_URL` set, `create_app` makes one `AsyncConnectionPool` (psycopg 3). The `lifespan` hook opens it without waiting, and closes it at shutdown. The service starts even when Postgres is down. The adapter `PostgresReadinessCheck` is a `ReadinessCheck`: it runs `SELECT 1` and returns False on any error, so `/readyz` shows `postgres: false`. Nothing else uses the pool yet. Postgres adapters of other ports will share it.
+
 ## What is not here yet
 
 - No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
   case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- No database, no job queue and no search. They come in the next stages.
+- No schema yet: no migrations and no tables. They come in stage 2.2 and 2.3.
+- No job queue and no search. They come in later stages.
