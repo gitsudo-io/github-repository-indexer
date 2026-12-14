@@ -103,19 +103,27 @@ def test_delivery_is_rejected_when_no_secret_is_set() -> None:
     assert post(client, PING, "ping").status_code == 503
 
 
+def saved_names(tmp_path: Path) -> list[str]:
+    """The names of the saved files for target 9876."""
+    folder = tmp_path / "9876" / "deliveries"
+    return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+
 def test_delivery_is_split_into_headers_and_json_body(client: TestClient, tmp_path: Path) -> None:
     response = post(client, ISSUE, "issues")
 
     assert response.status_code == 202
     folder = tmp_path / "9876" / "deliveries"
-    assert sorted(path.name for path in folder.iterdir()) == ["abc-123", "abc-123.json"]
-    headers_text = (folder / "abc-123").read_text()
+    [name, json_name] = saved_names(tmp_path)
+    assert name.isdigit()  # the time of the save, in milliseconds
+    assert json_name == f"{name}.json"
+    headers_text = (folder / name).read_text()
     assert "x-github-event: issues" in headers_text
     assert "x-github-delivery: abc-123" in headers_text
     assert "x-github-hook-installation-target-id: 9876" in headers_text
     assert "x-hub-signature-256: sha256=" in headers_text
-    assert '"action"' not in headers_text  # the body is not in the headers_text
-    body = (folder / "abc-123.json").read_text()
+    assert '"action"' not in headers_text  # the body is not in the headers file
+    body = (folder / json_name).read_text()
     assert json.loads(body) == ISSUE
     assert '"action": "opened"' in body  # pretty printed
 
@@ -135,39 +143,23 @@ def test_body_that_is_not_json_is_saved_whole_in_one_file(
     )
 
     assert response.status_code == 400
-    folder = tmp_path / "9876" / "deliveries"
-    assert [path.name for path in folder.iterdir()] == ["abc-123"]
-    text = (folder / "abc-123").read_text()
+    [name] = saved_names(tmp_path)
+    text = (tmp_path / "9876" / "deliveries" / name).read_text()
     assert "x-github-delivery: abc-123" in text
     assert text.endswith("\n\npayload=%7B%7D\n")
 
 
-def test_json_file_of_an_earlier_delivery_is_removed_when_the_body_is_not_json(
-    client: TestClient, tmp_path: Path
-) -> None:
-    post(client, ISSUE, "issues")
-    body = b"not json"
-    client.post(
-        "/webhooks/github",
-        content=body,
-        headers={
-            "X-Hub-Signature-256": sign(SECRET.encode(), body),
-            "X-GitHub-Delivery": "abc-123",
-            "X-GitHub-Hook-Installation-Target-ID": "9876",
-        },
-    )
-
-    folder = tmp_path / "9876" / "deliveries"
-    assert [path.name for path in folder.iterdir()] == ["abc-123"]
-
-
-def test_redelivery_replaces_the_saved_files(client: TestClient, tmp_path: Path) -> None:
+def test_redelivery_is_saved_as_another_entry(client: TestClient, tmp_path: Path) -> None:
     post(client, ISSUE, "issues")
     post(client, {**ISSUE, "action": "closed"}, "issues")
 
-    body = (tmp_path / "9876" / "deliveries" / "abc-123.json").read_text()
-    assert '"action": "closed"' in body
-    assert '"action": "opened"' not in body
+    folder = tmp_path / "9876" / "deliveries"
+    bodies = [
+        (folder / name).read_text() for name in saved_names(tmp_path) if name.endswith(".json")
+    ]
+    assert len(bodies) == 2
+    assert any('"action": "opened"' in body for body in bodies)
+    assert any('"action": "closed"' in body for body in bodies)
 
 
 def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
@@ -217,6 +209,6 @@ def test_delivery_goes_to_the_delivery_store_port() -> None:
 
     assert post(client, ISSUE, "issues").status_code == 202
 
-    saved = store.deliveries[("9876", "abc-123")]
+    saved = store.deliveries[0]
     assert json.loads(saved.body) == ISSUE
     assert saved.event == "issues"

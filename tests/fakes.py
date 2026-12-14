@@ -4,11 +4,11 @@ from indexer.domain.delivery import Delivery
 
 
 class InMemoryDeliveryStore:
-    """A `DeliveryStore` that keeps the deliveries in a dict."""
+    """A `DeliveryStore` that keeps the deliveries in a list."""
 
     def __init__(self) -> None:
-        self.deliveries: dict[tuple[str, str], Delivery] = {}
+        self.deliveries: list[Delivery] = []
 
     async def save(self, delivery: Delivery) -> list[str]:
-        self.deliveries[(delivery.target_id, delivery.delivery_id)] = delivery
-        return [f"memory:{delivery.target_id}/{delivery.delivery_id}"]
+        self.deliveries.append(delivery)
+        return [f"memory:{delivery.target_id}/{len(self.deliveries)}"]

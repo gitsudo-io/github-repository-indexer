@@ -16,7 +16,7 @@ GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ─�
                                                            DeliveryStoreFileSystemAdapter
                                                                    │
                                                                    ▼
-                                                  tmp/{target id}/deliveries/{delivery id}[.json]
+                                                  tmp/{target id}/deliveries/{ms}[.json]
 ```
 
 | Part | Kind | Where |
@@ -88,17 +88,20 @@ class DeliveryStore(Protocol):
 ```
 
 - `save` returns where the delivery is now. The listener puts it in the log.
-- GitHub sends a redelivery with the same `X-GitHub-Delivery` ID. A second `save` with the same
-  `target_id` and `delivery_id` replaces the first delivery.
+- Each `save` keeps the delivery. GitHub sends a redelivery with the same `X-GitHub-Delivery`
+  ID. A second `save` of it adds another entry. It does not replace the first one.
 - An adapter matches the port by its shape. It does not inherit from it.
 
 `DeliveryStoreFileSystemAdapter(root)` is the only adapter today. It saves a delivery to
-`{root}/{target id}/deliveries/`:
+`{root}/{target id}/deliveries/`. `{ms}` is the time of the save, in milliseconds since the
+Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
+with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore
+gets its own files:
 
 | Body | Files |
 | :---- | :---- |
-| JSON | `{delivery id}` has the headers, one `name: value` line each. `{delivery id}.json` has the body, pretty printed. |
-| Not JSON | `{delivery id}` has the headers, a blank line, and the body as received. The adapter removes an old `{delivery id}.json` of the same ID. |
+| JSON | `{ms}` has the headers, one `name: value` line each. `{ms}.json` has the body, pretty printed. |
+| Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
 git-ignored. The file adapter is for development. A Postgres adapter for the same port is
