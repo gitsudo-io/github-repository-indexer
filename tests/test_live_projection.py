@@ -151,6 +151,35 @@ def test_the_live_table_is_the_same_as_the_rebuilt_table(
     assert [row[2] for row in live] == ["a2", "b2"]
 
 
+def test_the_live_labels_are_the_same_as_the_rebuilt_labels(
+    client: TestClient, database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payloads = [
+        pr_payload(pr_id=1, number=1, labels=["bug", "docs"], updated_at="2026-12-14T10:00:00Z"),
+        pr_payload(pr_id=2, number=2, labels=["bug"], updated_at="2026-12-14T10:30:00Z"),
+        pr_payload(pr_id=1, number=1, labels=["docs"], updated_at="2026-12-14T11:00:00Z"),
+    ]
+    for index in (2, 1, 0):  # the newest first
+        assert post(client, payloads[index], delivery_id=f"d-{index}").status_code == 202
+    query = (
+        "SELECT pl.pull_request_id, l.id, l.name, l.updated_at FROM pull_request_labels pl"
+        " JOIN labels l ON l.id = pl.label_id ORDER BY 1, 2"
+    )
+    with psycopg.connect(database_url) as conn:
+        live = conn.execute(query).fetchall()
+        live_labels = conn.execute("SELECT id, name, updated_at FROM labels ORDER BY id").fetchall()
+
+    monkeypatch.setenv("INDEXER_DATABASE_URL", database_url)
+    assert rebuild.main(["--table", "pull_requests"]) == 0
+
+    with psycopg.connect(database_url) as conn:
+        assert conn.execute(query).fetchall() == live
+        assert conn.execute("SELECT id, name, updated_at FROM labels ORDER BY id").fetchall() == [
+            *live_labels
+        ]
+    assert [row[2] for row in live] == ["docs", "bug"]
+
+
 def test_a_failing_projection_does_not_fail_the_webhook(caplog: pytest.LogCaptureFixture) -> None:
     class Broken:
         async def apply(self, snapshot: PullRequestSnapshot) -> bool:

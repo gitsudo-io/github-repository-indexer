@@ -18,6 +18,7 @@ def pr_payload(
     repo_id: int = 10,
     repo_name: str = "indexer",
     owner_login: str = "gitsudo-io",
+    labels: list[str] | None = None,
 ) -> dict[str, Any]:
     payload = copy.deepcopy(PAYLOAD)
     payload["pull_request"].update(
@@ -30,4 +31,20 @@ def pr_payload(
     )
     payload["repository"].update(id=repo_id, name=repo_name)
     payload["repository"]["owner"]["login"] = owner_login
+    if labels is not None:
+        payload["pull_request"]["labels"] = [label_payload(name) for name in labels]
     return payload
+
+
+def label_payload(name: str, *, description: str | None = None, color: str = "d73a4a") -> dict:
+    """A label as GitHub sends it. The ID comes from the name: the same name is the same label."""
+    label_id = 1000 + sum(ord(char) for char in name)
+    return {
+        "id": label_id,
+        "node_id": f"LA_{label_id}",
+        "url": f"https://api.github.com/repos/gitsudo-io/indexer/labels/{name}",
+        "name": name,
+        "color": color,
+        "default": False,
+        "description": description,
+    }

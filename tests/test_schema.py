@@ -51,6 +51,36 @@ def test_repositories_has_the_expected_columns(conn: psycopg.Connection) -> None
     }
 
 
+def test_labels_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "labels") == {
+        "id": ("bigint", "NO"),
+        "repository_id": ("bigint", "NO"),
+        "name": ("text", "NO"),
+        "color": ("text", "NO"),
+        "description": ("text", "YES"),
+        "updated_at": ("timestamp with time zone", "NO"),
+    }
+
+
+def test_a_label_needs_a_repository(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO labels VALUES (1, 99, 'bug', 'd73a4a', NULL, now())")
+
+
+def test_a_label_may_have_no_description(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    conn.execute("INSERT INTO labels VALUES (1, 10, 'bug', 'd73a4a', NULL, now())")
+    assert conn.execute("SELECT count(*) FROM labels").fetchone() == (1,)
+
+
+def test_two_labels_of_a_repository_can_have_the_same_name(conn: psycopg.Connection) -> None:
+    # A label that is deleted and made again with the same name has a new ID. The old row stays.
+    add_repository(conn)
+    conn.execute("INSERT INTO labels VALUES (1, 10, 'bug', 'd73a4a', NULL, now())")
+    conn.execute("INSERT INTO labels VALUES (2, 10, 'bug', 'd73a4a', NULL, now())")
+    assert conn.execute("SELECT count(*) FROM labels").fetchone() == (2,)
+
+
 def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> None:
     assert columns(conn, "pull_requests") == {
         "id": ("bigint", "NO"),
@@ -62,6 +92,58 @@ def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> Non
         "created_at": ("timestamp with time zone", "NO"),
         "updated_at": ("timestamp with time zone", "NO"),
     }
+
+
+def add_pull_request_and_label(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open', now(), now())"
+    )
+    conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL, now())")
+
+
+def test_pull_request_labels_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "pull_request_labels") == {
+        "pull_request_id": ("bigint", "NO"),
+        "label_id": ("bigint", "NO"),
+    }
+
+
+def test_a_pull_request_has_many_labels_and_a_label_many_pull_requests(
+    conn: psycopg.Connection,
+) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (101, 10, 2, 'Other', NULL, 'open', now(), now())"
+    )
+    conn.execute("INSERT INTO labels VALUES (6, 10, 'docs', '0075ca', NULL, now())")
+    for pull_request_id, label_id in ((100, 5), (100, 6), (101, 5)):
+        conn.execute("INSERT INTO pull_request_labels VALUES (%s, %s)", (pull_request_id, label_id))
+
+    rows = conn.execute("SELECT pull_request_id, label_id FROM pull_request_labels ORDER BY 1, 2")
+    assert rows.fetchall() == [(100, 5), (100, 6), (101, 5)]
+
+
+def test_a_label_is_on_a_pull_request_only_once(conn: psycopg.Connection) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+
+
+def test_a_pull_request_label_needs_a_pull_request_and_a_label(conn: psycopg.Connection) -> None:
+    add_pull_request_and_label(conn)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO pull_request_labels VALUES (999, 5)")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO pull_request_labels VALUES (100, 999)")
+
+
+def test_a_label_on_a_pull_request_cannot_be_deleted(conn: psycopg.Connection) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("DELETE FROM labels WHERE id = 5")
 
 
 def test_a_repository_needs_an_owner(conn: psycopg.Connection) -> None:
@@ -166,3 +248,26 @@ def test_the_events_have_an_index_for_the_replay_of_a_repository(
 
     assert row is not None
     assert "(target_id, event, action)" in row[0]
+
+
+def test_the_label_of_a_pull_request_can_be_deleted_and_made_again_in_one_transaction(
+    conn: psycopg.Connection,
+) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    with conn.transaction():
+        conn.execute("SET CONSTRAINTS pull_request_labels_label_id_fkey DEFERRED")
+        conn.execute("DELETE FROM labels WHERE id = 5")
+        conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL, now())")
+    assert conn.execute("SELECT count(*) FROM pull_request_labels").fetchone() == (1,)
+
+
+def test_a_deferred_check_fails_at_the_commit_if_the_label_is_not_made_again(
+    conn: psycopg.Connection,
+) -> None:
+    add_pull_request_and_label(conn)
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
+        conn.execute("SET CONSTRAINTS pull_request_labels_label_id_fkey DEFERRED")
+        conn.execute("DELETE FROM labels WHERE id = 5")
+    assert conn.execute("SELECT count(*) FROM labels").fetchone() == (1,)

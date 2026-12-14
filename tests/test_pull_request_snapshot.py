@@ -52,6 +52,51 @@ def test_a_body_and_a_description_can_be_null(payload: dict[str, Any]) -> None:
     assert snapshot.repository_description is None
 
 
+def test_a_payload_without_labels_has_none(payload: dict[str, Any]) -> None:
+    payload["pull_request"].pop("labels", None)
+
+    assert parse_pull_request_event(payload).labels == ()
+
+
+def test_it_reads_the_labels(payload: dict[str, Any]) -> None:
+    payload["pull_request"]["labels"] = [
+        {"id": 208045946, "name": "bug", "color": "d73a4a", "description": "Broken"},
+        {"id": 208045947, "name": "docs", "color": "0075ca", "description": None},
+    ]
+
+    labels = parse_pull_request_event(payload).labels
+
+    assert [(x.id, x.name, x.color, x.description) for x in labels] == [
+        (208045946, "bug", "d73a4a", "Broken"),
+        (208045947, "docs", "0075ca", None),
+    ]
+
+
+def test_a_label_that_is_listed_twice_counts_once(payload: dict[str, Any]) -> None:
+    label = {"id": 1, "name": "bug", "color": "d73a4a", "description": None}
+    payload["pull_request"]["labels"] = [label, label]
+
+    assert len(parse_pull_request_event(payload).labels) == 1
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        "bug",
+        ["bug"],
+        [{"name": "bug", "color": "d73a4a"}],
+        [{"id": "1", "name": "bug", "color": "d73a4a"}],
+        [{"id": 1, "name": 5, "color": "d73a4a"}],
+        [{"id": 1, "name": "bug", "color": None}],
+    ],
+)
+def test_it_rejects_labels_that_are_not_valid(payload: dict[str, Any], labels: object) -> None:
+    payload["pull_request"]["labels"] = labels
+
+    with pytest.raises(InvalidPullRequestEventError):
+        parse_pull_request_event(payload)
+
+
 @pytest.mark.parametrize(("flag", "visibility"), [(True, "private"), (False, "public")])
 def test_an_old_payload_without_visibility_uses_the_private_flag(
     payload: dict[str, Any], flag: bool, visibility: str

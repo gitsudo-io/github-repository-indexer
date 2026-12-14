@@ -8,7 +8,7 @@
 
 CREATE TABLE pull_requests (
     id            bigint PRIMARY KEY,
-    repository_id bigint NOT NULL REFERENCES repositories (id),
+    repository_id bigint NOT NULL REFERENCES repositories (id) DEFERRABLE INITIALLY IMMEDIATE,
     number        integer NOT NULL,
     title         text NOT NULL,
     body          text,   -- GitHub allows no body
@@ -17,3 +17,17 @@ CREATE TABLE pull_requests (
     updated_at    timestamptz NOT NULL,
     UNIQUE (repository_id, number)
 );
+
+-- The labels of the pull requests: a many-to-many association. A pull request has many labels,
+-- and a label is on many pull requests. The projection of a pull request replaces its rows here
+-- with the `labels` list of the event. The primary key finds the labels of a pull request. The
+-- index finds the pull requests of a label.
+-- The checks of the foreign keys can wait until the end of a transaction (DEFERRABLE), for the
+-- rebuild of a table alone (see 0002).
+CREATE TABLE pull_request_labels (
+    pull_request_id bigint NOT NULL REFERENCES pull_requests (id) DEFERRABLE INITIALLY IMMEDIATE,
+    label_id        bigint NOT NULL REFERENCES labels (id) DEFERRABLE INITIALLY IMMEDIATE,
+    PRIMARY KEY (pull_request_id, label_id)
+);
+
+CREATE INDEX pull_request_labels_label_id_idx ON pull_request_labels (label_id);

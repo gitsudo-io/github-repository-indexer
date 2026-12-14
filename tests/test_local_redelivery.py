@@ -209,7 +209,8 @@ def test_the_events_that_it_inserts_can_rebuild_the_pull_requests(
     save(tmp_path, MS, event="pull_request", body=json.dumps(PAYLOAD).encode())
     run(tmp_path)
 
-    assert rebuild.main(["--table", "pull_requests"]) == 0
+    for table in ("owners", "repositories", "labels", "pull_requests"):
+        assert rebuild.main(["--table", table]) == 0
 
     assert conn.execute("SELECT number, state FROM pull_requests").fetchall() == [(9, "open")]
 

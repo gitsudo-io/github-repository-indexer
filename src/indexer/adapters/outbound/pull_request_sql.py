@@ -4,7 +4,7 @@ The live projector (`PullRequestProjectionPostgresAdapter`) and the rebuild scri
 (`scripts/rebuild-tables.py`) both use it, so they write the same rows.
 """
 
-from indexer.domain.pull_request_snapshot import PullRequestSnapshot
+from indexer.domain.pull_request_snapshot import LabelSnapshot, PullRequestSnapshot
 
 # Each upsert has the same rule: a row changes only if the time of the event is not older than
 # the time of the row. Then the result does not depend on the order of the events, and no lock
@@ -45,6 +45,29 @@ ON CONFLICT (id) DO UPDATE SET
 WHERE EXCLUDED.updated_at >= pull_requests.updated_at
 """
 
+# A label has no time of its own. It gets the `updated_at` of the pull request in the event, so
+# the rule is the same as for the other tables.
+UPSERT_LABEL = """
+INSERT INTO labels (id, repository_id, name, color, description, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON CONFLICT (id) DO UPDATE SET
+    repository_id = EXCLUDED.repository_id,
+    name = EXCLUDED.name,
+    color = EXCLUDED.color,
+    description = EXCLUDED.description,
+    updated_at = EXCLUDED.updated_at
+WHERE EXCLUDED.updated_at >= labels.updated_at
+"""
+
+# The labels of a pull request are replaced as a whole: the event has the full list. Do this
+# only when the pull request upsert changed its row (the event is not older).
+DELETE_PULL_REQUEST_LABELS = "DELETE FROM pull_request_labels WHERE pull_request_id = %s"
+
+INSERT_PULL_REQUEST_LABEL = """
+INSERT INTO pull_request_labels (pull_request_id, label_id) VALUES (%s, %s)
+ON CONFLICT DO NOTHING
+"""
+
 
 def owner_params(snapshot: PullRequestSnapshot) -> tuple:
     return (snapshot.owner_id, snapshot.owner_name, snapshot.owner_type, snapshot.updated_at)
@@ -59,6 +82,21 @@ def repository_params(snapshot: PullRequestSnapshot) -> tuple:
         snapshot.repository_visibility,
         snapshot.updated_at,
     )
+
+
+def label_params(snapshot: PullRequestSnapshot, label: LabelSnapshot) -> tuple:
+    return (
+        label.id,
+        snapshot.repository_id,
+        label.name,
+        label.color,
+        label.description,
+        snapshot.updated_at,
+    )
+
+
+def pull_request_label_params(snapshot: PullRequestSnapshot, label: LabelSnapshot) -> tuple:
+    return (snapshot.pull_request_id, label.id)
 
 
 def pull_request_params(snapshot: PullRequestSnapshot) -> tuple:

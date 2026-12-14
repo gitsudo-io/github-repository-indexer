@@ -137,12 +137,14 @@ has a name that is not safe for a folder):
 flowchart TD
     event{"X-GitHub-Event"} -- pull_request --> action{"Usable<br/>action?"}
     event -- push --> push["deliveries/push/"]
+    event -- label --> labels["deliveries/labels/"]
     event -- any other --> other["deliveries/other/"]
     action -- yes --> pra["deliveries/pull_requests/{action}/"]
     action -- no --> pr["deliveries/pull_requests/"]
 ```
 
-A push has no `action`. This is a first, simple classification. The Postgres adapter does not use
+A push has no `action`. A `label` event has one (`created`, `edited` or `deleted`), but it has no
+action folder: all the label events go to `deliveries/labels/`. This is a first, simple classification. The Postgres adapter does not use
 it yet.
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
@@ -213,7 +215,10 @@ projections of the events (see "Projections").
 ```mermaid
 erDiagram
     repository_owners ||--o{ repositories : owns
+    repositories ||--o{ labels : has
     repositories ||--o{ pull_requests : has
+    pull_requests ||--o{ pull_request_labels : has
+    labels ||--o{ pull_request_labels : "is on"
 
     repository_owners {
         bigint id PK
@@ -228,6 +233,17 @@ erDiagram
         text description "can be NULL"
         text visibility "public, private or internal"
         timestamptz updated_at "of the newest event"
+    }
+    labels {
+        bigint id PK
+        bigint repository_id FK
+        text name "unique in the repository"
+        text color "six hexadecimal digits"
+        text description "can be NULL"
+    }
+    pull_request_labels {
+        bigint pull_request_id PK, FK
+        bigint label_id PK, FK
     }
     pull_requests {
         bigint id PK
@@ -245,10 +261,13 @@ erDiagram
 | :---- | :---- | :---- |
 | `repository_owners` | `id`, `name`, `type`, `updated_at` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...). `updated_at` is the time of the newest event that wrote the row |
 | `repositories` | `id`, `owner_id`, `name`, `description`, `visibility`, `updated_at` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`). `updated_at` is the time of the newest event that wrote the row |
+| `labels` | `id`, `repository_id`, `name`, `color`, `description` | `repository_id` references `repositories`. `(repository_id, name)` is unique. `description` can be NULL. The table has no `updated_at`: an event of the type `label` has no time of its own, so the projection will use only the `labels` list of the `pull_request` events (each has the full list, and the time of the pull request guards it) |
+| `pull_request_labels` | `pull_request_id`, `label_id` | The many-to-many association of pull requests and labels. `(pull_request_id, label_id)` is the primary key. Both columns are foreign keys. An index on `label_id` finds the pull requests of a label |
 | `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
 
-Migrations `0002-create-repository-owners-and-repositories.sql` and
-`0003-create-pull-requests.sql` make them. There is no `ON DELETE` rule: a foreign key stops the
+Migrations `0002-create-repository-owners-and-repositories.sql`,
+`0003-create-labels.sql` and `0004-create-pull-requests.sql` make them (`0004` makes
+`pull_request_labels` too). There is no `ON DELETE` rule: a foreign key stops the
 delete of a row that others use. A pull request that was merged has the state `closed`: the
 `merged` flag of GitHub is not stored yet.
 
@@ -305,7 +324,7 @@ sequenceDiagram
   (`services/delivery_projector.py`). The projector only handles `pull_request` events. It reads
   the payload with `parse_pull_request_event`, and it calls the port `PullRequestProjection`
   (`ports/pull_request_projection.py`). The adapter `PullRequestProjectionPostgresAdapter` writes
-  the three rows in one transaction.
+  the owner, the repository, the labels, the pull request and its label links in one transaction.
 - `project` returns an `Outcome`: `applied`, `stale` (the table has a newer version of the pull
   request), `ignored` (an event that no projection uses) or `invalid` (a `pull_request` event
   that we cannot read). The listener logs it.
@@ -320,8 +339,27 @@ sequenceDiagram
 
 ### The rebuild script
 
-`scripts/rebuild-tables.py --table pull_requests` deletes the rows and replays the events in
-one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1). It repairs
+`scripts/rebuild-tables.py` deletes the rows of the tables that you ask for and replays the
+events in one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1).
+The tables are `owners`, `repositories`, `labels` and `pull_requests`. You can give one table,
+a list of tables, or `--all`. Each table can be rebuilt alone (`pull_requests` also makes again
+its rows in `pull_request_labels`).
+
+The script keeps a graph of which table needs which (`DEPENDS_ON`), and it puts the tables you
+ask for in the order of the graph. It reads the events once. For each event it writes the
+tables in that order: for example the labels, and then the pull request that uses them.
+
+```mermaid
+flowchart LR
+    owners --> repositories
+    repositories --> labels
+    owners --> pull_requests
+    repositories --> pull_requests
+    labels --> pull_requests
+```
+
+The foreign keys wait until the commit, so a table that other tables point to can be rebuilt. If
+a foreign key fails, the script says which table to rebuild with it. It repairs
 a table after a missed event or a failed projection, and it makes the table again after a change
 to the projection code.
 
