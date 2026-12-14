@@ -45,13 +45,18 @@ def fresh_database() -> Generator[str]:
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_migrate_script() -> ModuleType:
-    """Load scripts/migrate-db.py as a module (its file name has a hyphen)."""
-    spec = importlib.util.spec_from_file_location("migrate_db", ROOT / "scripts" / "migrate-db.py")
+def load_script(file_name: str) -> ModuleType:
+    """Load a file of `scripts/` as a module (the file names have a hyphen)."""
+    path = ROOT / "scripts" / file_name
+    spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_migrate_script() -> ModuleType:
+    return load_script("migrate-db.py")
 
 
 def apply_migrations(url: str) -> None:

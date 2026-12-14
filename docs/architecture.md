@@ -9,20 +9,21 @@ FastAPI, files or databases. It talks to the outside through ports, which are
 
 ## Overview
 
+```mermaid
+flowchart LR
+    GitHub -->|POST| ngrok["ngrok tunnel<br/>(development)"]
+    ngrok --> webhooks["webhooks.py<br/>(inbound adapter)"]
+    webhooks --> port{{"DeliveryStore<br/>(port)"}}
+    port --> pg["DeliveryStorePostgresAdapter"]
+    pg --> table[("webhook_events")]
+    port -. "INDEXER_SAVE_DELIVERY_FILES=true" .-> copies["DeliveryStoreWithCopiesAdapter"]
+    copies --> pg
+    copies --> fs["DeliveryStoreFileSystemAdapter"]
+    fs --> files["tmp/{target id}/deliveries/<br/>{kind}/{action}/{ms}[.json]"]
 ```
-GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ──▶ DeliveryStore (port)
-                                                 inbound           │
-                                                 adapter           ▼
-                                                    DeliveryStorePostgresAdapter ──▶ webhook_events
-                                                           │
-                                          (only with INDEXER_SAVE_DELIVERY_FILES=true,
-                                           through DeliveryStoreWithCopiesAdapter)
-                                                           ▼
-                                           DeliveryStoreFileSystemAdapter
-                                                           │
-                                                           ▼
-                                          tmp/{target id}/deliveries/{kind}/[{action}/]{ms}[.json]
-```
+
+Postgres is the main store. With `INDEXER_SAVE_DELIVERY_FILES=true`, the dashed path is used: the
+copies adapter saves to Postgres first and then to the files.
 
 | Part | Kind | Where |
 | :---- | :---- | :---- |
@@ -58,6 +59,22 @@ this order:
 7. Write one line to the log: the event, the action, the delivery ID, the repository and where
    the delivery is saved. The log has no payload.
 8. Answer **202**. A `ping` event gets `{"status": "pong"}`.
+
+```mermaid
+flowchart TD
+    start(["POST /webhooks/github"]) --> body["Read the raw body"]
+    body --> secret{"Secret set<br/>and not empty?"}
+    secret -- no --> r503["503"]
+    secret -- yes --> sig{"X-Hub-Signature-256<br/>valid?"}
+    sig -- no --> r401["401<br/>(nothing is saved)"]
+    sig -- yes --> ids{"ID headers<br/>present and safe?"}
+    ids -- no --> r400a["400"]
+    ids -- yes --> save["DeliveryStore.save"]
+    save --> json{"Body is a<br/>JSON object?"}
+    json -- no --> r400b["400<br/>(already saved)"]
+    json -- yes --> log["Log one line"]
+    log --> r202["202<br/>(ping: pong)"]
+```
 
 The listener never writes to a file. It only calls the port.
 
@@ -103,9 +120,9 @@ class DeliveryStore(Protocol):
 
 There are three adapters. `DeliveryStoreFileSystemAdapter(root)` saves a delivery to
 `{root}/{target id}/deliveries/`, in a folder for its kind (see below). `{ms}` is the time of
-the save, in milliseconds since the Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
-with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore
-gets its own files:
+the save, in milliseconds since the Unix epoch. The delivery ID is in the `x-github-delivery`
+header of the first file. If a file with that millisecond exists, the adapter uses the next
+millisecond. A redelivery therefore gets its own files:
 
 | Body | Files |
 | :---- | :---- |
@@ -116,13 +133,17 @@ The kind comes from the `X-GitHub-Event` header. A pull request also uses the `"
 payload (`Delivery.action`, which is None when the body is not a JSON object, has no action, or
 has a name that is not safe for a folder):
 
-| Event | Folder |
-| :---- | :---- |
-| `pull_request` | `deliveries/pull_requests/{action}/`, or `deliveries/pull_requests/` without a usable action |
-| `push` | `deliveries/push/` (a push has no `action`) |
-| any other | `deliveries/other/` |
+```mermaid
+flowchart TD
+    event{"X-GitHub-Event"} -- pull_request --> action{"Usable<br/>action?"}
+    event -- push --> push["deliveries/push/"]
+    event -- any other --> other["deliveries/other/"]
+    action -- yes --> pra["deliveries/pull_requests/{action}/"]
+    action -- no --> pr["deliveries/pull_requests/"]
+```
 
-This is a first, simple classification. The Postgres adapter does not use it yet.
+A push has no `action`. This is a first, simple classification. The Postgres adapter does not use
+it yet.
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
 git-ignored. The file adapter is for development: it is a copy, and it is off by default.
@@ -180,10 +201,87 @@ runs the same contract tests.
 
 `INDEXER_DATABASE_URL` is required. `create_app` makes one `AsyncConnectionPool` (psycopg 3). The `lifespan` hook opens it without waiting, and closes it at shutdown. The service starts even when Postgres is down. The adapter `PostgresReadinessCheck` is a `ReadinessCheck`: it runs `SELECT 1` and returns False on any error, so `/readyz` shows `postgres: false`. `DeliveryStorePostgresAdapter` and the readiness check share the pool, and Postgres adapters of other ports will share it too.
 
+## The GitHub data model in Postgres
+
+Three tables keep the GitHub data that the service indexes. The `id` columns are the numeric IDs
+that GitHub gives. They do not change when something is renamed, so they are the keys. They are
+projections of the events (see "Projections").
+
+```mermaid
+erDiagram
+    repository_owners ||--o{ repositories : owns
+    repositories ||--o{ pull_requests : has
+
+    repository_owners {
+        bigint id PK
+        text name
+        text type
+    }
+    repositories {
+        bigint id PK
+        bigint owner_id FK
+        text name
+        text description "can be NULL"
+        text visibility "public, private or internal"
+    }
+    pull_requests {
+        bigint id PK
+        bigint repository_id FK
+        integer number "unique in the repository"
+        text title
+        text body "can be NULL"
+        text state "open or closed"
+        timestamptz created_at
+        timestamptz updated_at "of the pull request on GitHub"
+    }
+```
+
+| Table | Columns | Notes |
+| :---- | :---- | :---- |
+| `repository_owners` | `id`, `name`, `type` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...) |
+| `repositories` | `id`, `owner_id`, `name`, `description`, `visibility` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`) |
+| `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
+
+Migrations `0002-create-repository-owners-and-repositories.sql` and
+`0003-create-pull-requests.sql` make them. There is no `ON DELETE` rule: a foreign key stops the
+delete of a row that others use. A pull request that was merged has the state `closed`: the
+`merged` flag of GitHub is not stored yet.
+
+## Projections: tables from the events
+
+The events in `webhook_events` are the source of truth. A table of the data model is a
+projection: it can be deleted and made again from the events at any time. This is event
+sourcing. The first projection is `pull_requests`.
+
+```mermaid
+flowchart LR
+    events[("webhook_events<br/>(source of truth)")] -->|"pull_request events,<br/>oldest updated_at first"| parse["parse_pull_request_event<br/>(domain)"]
+    parse --> snapshot["PullRequestSnapshot"]
+    snapshot --> owners[("repository_owners")]
+    snapshot --> repos[("repositories")]
+    snapshot -->|"only if updated_at<br/>is not older than the row"| prs[("pull_requests")]
+```
+
+- `parse_pull_request_event` (in `domain/pull_request_snapshot.py`) turns the payload of a
+  `pull_request` event into a `PullRequestSnapshot`: the pull request, its repository and the
+  owner. It raises `InvalidPullRequestEventError` for a payload that lacks a field.
+- Each `pull_request` event has the whole pull request. So an event is a snapshot, and a
+  projection only has to keep the newest one for each pull request.
+- The row has `created_at` and `updated_at` from GitHub. The upsert has
+  `WHERE EXCLUDED.updated_at >= pull_requests.updated_at`: an event that is older than the row
+  changes nothing, so the order of arrival does not matter. For two events with the same
+  `updated_at` (the time has a resolution of one second), the one that arrived last wins.
+- `scripts/rebuild-tables.py --table pull_requests` deletes the rows and replays the events in
+  one transaction (see `docs/development.md`, section 10). It is the only code that writes the
+  table today. A live projector that updates the table when an event arrives can reuse the
+  parser and the same upsert.
+- A projection can only be as complete as the events. If the service was not running when GitHub
+  sent an event, the event is missing, and the table is wrong until the delivery is sent again.
+
 ## What is not here yet
 
 - No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
   case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- Only one table exists (`webhook_events`). Nothing reads it yet, and `status` never changes from `received`. The job queue and the worker come in stage 3.
+- Nothing updates the data model tables when an event arrives: only `scripts/rebuild-tables.py` writes `pull_requests` (and the owners and the repositories that it needs). The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
 - No job queue and no search. They come in later stages.
