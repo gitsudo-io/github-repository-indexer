@@ -1,5 +1,9 @@
 """Fakes of the ports, for tests. They keep everything in memory."""
 
+import hashlib
+import math
+from collections.abc import Sequence
+
 from indexer.domain.delivery import Delivery
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 
@@ -27,3 +31,33 @@ class InMemoryPullRequestProjection:
             return False
         self.pull_requests[snapshot.pull_request_id] = snapshot
         return True
+
+
+class HashEmbedder:
+    """An `Embedder` that makes a vector from the words of a text, with no model.
+
+    Each word adds to one place of the vector, chosen by a hash of the word. So texts that share
+    words have vectors that are close, and the same text always gives the same vector. A query
+    has a prefix, as with a real model, so its vector is not the vector of the same document.
+    """
+
+    def __init__(self, dimensions: int = 64) -> None:
+        self._dimensions = dimensions
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._vector(text) for text in texts]
+
+    async def embed_queries(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._vector(f"query {text}") for text in texts]
+
+    def _vector(self, text: str) -> list[float]:
+        vector = [0.0] * self._dimensions
+        for word in text.lower().split() or [""]:
+            digest = hashlib.sha256(word.encode()).digest()
+            vector[int.from_bytes(digest[:4]) % self._dimensions] += 1.0
+        length = math.sqrt(sum(value * value for value in vector))
+        return [value / length for value in vector]
