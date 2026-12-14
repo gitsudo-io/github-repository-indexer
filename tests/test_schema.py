@@ -27,8 +27,8 @@ def columns(conn: psycopg.Connection, table: str) -> dict[str, tuple[str, str]]:
 
 
 def add_repository(conn: psycopg.Connection) -> None:
-    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization')")
-    conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', NULL, 'public')")
+    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization', now())")
+    conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', NULL, 'public', now())")
 
 
 def test_repository_owners_has_the_expected_columns(conn: psycopg.Connection) -> None:
@@ -36,6 +36,7 @@ def test_repository_owners_has_the_expected_columns(conn: psycopg.Connection) ->
         "id": ("bigint", "NO"),
         "name": ("text", "NO"),
         "type": ("text", "NO"),
+        "updated_at": ("timestamp with time zone", "NO"),
     }
 
 
@@ -46,6 +47,7 @@ def test_repositories_has_the_expected_columns(conn: psycopg.Connection) -> None
         "name": ("text", "NO"),
         "description": ("text", "YES"),
         "visibility": ("text", "NO"),
+        "updated_at": ("timestamp with time zone", "NO"),
     }
 
 
@@ -64,21 +66,23 @@ def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> Non
 
 def test_a_repository_needs_an_owner(conn: psycopg.Connection) -> None:
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
-        conn.execute("INSERT INTO repositories VALUES (10, 99, 'indexer', NULL, 'public')")
+        conn.execute("INSERT INTO repositories VALUES (10, 99, 'indexer', NULL, 'public', now())")
 
 
 @pytest.mark.parametrize("visibility", ["public", "private", "internal"])
 def test_a_repository_accepts_each_visibility(conn: psycopg.Connection, visibility: str) -> None:
-    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization')")
+    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization', now())")
 
-    conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', 'A', %s)", (visibility,))
+    conn.execute(
+        "INSERT INTO repositories VALUES (10, 1, 'indexer', 'A', %s, now())", (visibility,)
+    )
 
 
 def test_a_repository_rejects_another_visibility(conn: psycopg.Connection) -> None:
-    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization')")
+    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization', now())")
 
     with pytest.raises(psycopg.errors.CheckViolation):
-        conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', NULL, 'secret')")
+        conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', NULL, 'secret', now())")
 
 
 def test_a_pull_request_needs_a_repository(conn: psycopg.Connection) -> None:
@@ -119,7 +123,7 @@ def test_the_number_of_a_pull_request_is_unique_in_its_repository(
     conn: psycopg.Connection,
 ) -> None:
     add_repository(conn)
-    conn.execute("INSERT INTO repositories VALUES (11, 1, 'other', NULL, 'private')")
+    conn.execute("INSERT INTO repositories VALUES (11, 1, 'other', NULL, 'private', now())")
     conn.execute(
         "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open', now(), now())"
     )

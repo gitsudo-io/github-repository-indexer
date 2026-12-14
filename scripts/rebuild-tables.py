@@ -4,7 +4,7 @@ Usage: uv run scripts/rebuild-tables.py --table pull_requests
 
 The events in `webhook_events` are the source of truth. A table such as `pull_requests` is
 derived from them, so it can be deleted and made again at any time. See
-docs/development.md, section 10.
+docs/development.md, section 10.1.
 
 The script reads the database URL from INDEXER_DATABASE_URL. It deletes all the rows of the
 table and replays the events in one transaction. If anything fails, the transaction is rolled
@@ -22,6 +22,14 @@ from dataclasses import dataclass
 
 import psycopg
 
+from indexer.adapters.outbound.pull_request_sql import (
+    UPSERT_OWNER,
+    UPSERT_PULL_REQUEST,
+    UPSERT_REPOSITORY,
+    owner_params,
+    pull_request_params,
+    repository_params,
+)
 from indexer.domain.pull_request_snapshot import (
     InvalidPullRequestEventError,
     parse_pull_request_event,
@@ -29,42 +37,12 @@ from indexer.domain.pull_request_snapshot import (
 
 # The events of one pull request are replayed in the order of their own `updated_at`, and
 # then in the order that they arrived. So the last event of a pull request is the newest one.
+# The SQL is the same as the one of the live projector (see `pull_request_sql.py`).
 SELECT_PULL_REQUEST_EVENTS = """
 SELECT delivery_id, payload
 FROM webhook_events
 WHERE event = 'pull_request'
 ORDER BY payload #>> '{pull_request,updated_at}', received_at, delivery_id
-"""
-
-UPSERT_OWNER = """
-INSERT INTO repository_owners (id, name, type) VALUES (%s, %s, %s)
-ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, type = EXCLUDED.type
-"""
-
-UPSERT_REPOSITORY = """
-INSERT INTO repositories (id, owner_id, name, description, visibility)
-VALUES (%s, %s, %s, %s, %s)
-ON CONFLICT (id) DO UPDATE SET
-    owner_id = EXCLUDED.owner_id,
-    name = EXCLUDED.name,
-    description = EXCLUDED.description,
-    visibility = EXCLUDED.visibility
-"""
-
-# An event that is older than the row changes nothing: the row count is 0.
-UPSERT_PULL_REQUEST = """
-INSERT INTO pull_requests
-    (id, repository_id, number, title, body, state, created_at, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-ON CONFLICT (id) DO UPDATE SET
-    repository_id = EXCLUDED.repository_id,
-    number = EXCLUDED.number,
-    title = EXCLUDED.title,
-    body = EXCLUDED.body,
-    state = EXCLUDED.state,
-    created_at = EXCLUDED.created_at,
-    updated_at = EXCLUDED.updated_at
-WHERE EXCLUDED.updated_at >= pull_requests.updated_at
 """
 
 
@@ -96,32 +74,9 @@ def rebuild_pull_requests(conn: psycopg.Connection) -> Report:
                 report.invalid += 1
                 print(f"warning: skipped {delivery_id}: {error}")
                 continue
-            conn.execute(
-                UPSERT_OWNER, (snapshot.owner_id, snapshot.owner_name, snapshot.owner_type)
-            )
-            conn.execute(
-                UPSERT_REPOSITORY,
-                (
-                    snapshot.repository_id,
-                    snapshot.owner_id,
-                    snapshot.repository_name,
-                    snapshot.repository_description,
-                    snapshot.repository_visibility,
-                ),
-            )
-            changed = conn.execute(
-                UPSERT_PULL_REQUEST,
-                (
-                    snapshot.pull_request_id,
-                    snapshot.repository_id,
-                    snapshot.number,
-                    snapshot.title,
-                    snapshot.body,
-                    snapshot.state,
-                    snapshot.created_at,
-                    snapshot.updated_at,
-                ),
-            ).rowcount
+            conn.execute(UPSERT_OWNER, owner_params(snapshot))
+            conn.execute(UPSERT_REPOSITORY, repository_params(snapshot))
+            changed = conn.execute(UPSERT_PULL_REQUEST, pull_request_params(snapshot)).rowcount
             if changed:
                 report.applied += 1
             else:

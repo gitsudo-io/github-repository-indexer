@@ -192,7 +192,10 @@ secret, because an empty key lets anyone sign a delivery.
 | `tests/test_delivery_store_postgres.py` | The Postgres adapter: rows, idempotence, bodies that are not JSON, the default store, and the optional files |
 | `tests/test_delivery_store_with_copies.py` | `DeliveryStoreWithCopiesAdapter`: the order, the locations, a failing copy and a failing primary store |
 | `tests/test_domain.py` | The domain types |
-| `tests/fakes.py` | `InMemoryDeliveryStore`, a fake of the port for tests |
+| `tests/test_delivery_projector.py` | `DeliveryProjector`, with the fake of the port and no database |
+| `tests/test_pull_request_projection.py` | The contract of the `PullRequestProjection` port (the fake and the Postgres adapter), the rows that the adapter writes, and every order of the events |
+| `tests/test_live_projection.py` | The live projector through the endpoint: rows, stale events, a failing projection, and the same table as the rebuild |
+| `tests/fakes.py` | `InMemoryDeliveryStore` and `InMemoryPullRequestProjection`, fakes of the ports for tests |
 
 To add an adapter for a port, add it to the fixture in `tests/test_delivery_store.py`. It then
 runs the same contract tests.
@@ -216,6 +219,7 @@ erDiagram
         bigint id PK
         text name
         text type
+        timestamptz updated_at "of the newest event"
     }
     repositories {
         bigint id PK
@@ -223,6 +227,7 @@ erDiagram
         text name
         text description "can be NULL"
         text visibility "public, private or internal"
+        timestamptz updated_at "of the newest event"
     }
     pull_requests {
         bigint id PK
@@ -238,8 +243,8 @@ erDiagram
 
 | Table | Columns | Notes |
 | :---- | :---- | :---- |
-| `repository_owners` | `id`, `name`, `type` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...) |
-| `repositories` | `id`, `owner_id`, `name`, `description`, `visibility` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`) |
+| `repository_owners` | `id`, `name`, `type`, `updated_at` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...). `updated_at` is the time of the newest event that wrote the row |
+| `repositories` | `id`, `owner_id`, `name`, `description`, `visibility`, `updated_at` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`). `updated_at` is the time of the newest event that wrote the row |
 | `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
 
 Migrations `0002-create-repository-owners-and-repositories.sql` and
@@ -251,37 +256,88 @@ delete of a row that others use. A pull request that was merged has the state `c
 
 The events in `webhook_events` are the source of truth. A table of the data model is a
 projection: it can be deleted and made again from the events at any time. This is event
-sourcing. The first projection is `pull_requests`.
+sourcing. The first projection is `pull_requests`, with the repositories and the owners that it
+needs. Two pieces of code write it, and they use the same SQL (`pull_request_sql.py`):
+
+- the **live projector**, which updates the tables when a delivery arrives, and
+- the **rebuild script**, which empties a table and replays all the events.
 
 ```mermaid
 flowchart LR
-    events[("webhook_events<br/>(source of truth)")] -->|"pull_request events,<br/>oldest updated_at first"| parse["parse_pull_request_event<br/>(domain)"]
+    events[("webhook_events<br/>(source of truth)")] --> parse["parse_pull_request_event<br/>(domain)"]
     parse --> snapshot["PullRequestSnapshot"]
     snapshot --> owners[("repository_owners")]
     snapshot --> repos[("repositories")]
-    snapshot -->|"only if updated_at<br/>is not older than the row"| prs[("pull_requests")]
+    snapshot --> prs[("pull_requests")]
 ```
 
-- `parse_pull_request_event` (in `domain/pull_request_snapshot.py`) turns the payload of a
-  `pull_request` event into a `PullRequestSnapshot`: the pull request, its repository and the
-  owner. It raises `InvalidPullRequestEventError` for a payload that lacks a field.
-- Each `pull_request` event has the whole pull request. So an event is a snapshot, and a
-  projection only has to keep the newest one for each pull request.
-- The row has `created_at` and `updated_at` from GitHub. The upsert has
-  `WHERE EXCLUDED.updated_at >= pull_requests.updated_at`: an event that is older than the row
-  changes nothing, so the order of arrival does not matter. For two events with the same
-  `updated_at` (the time has a resolution of one second), the one that arrived last wins.
-- `scripts/rebuild-tables.py --table pull_requests` deletes the rows and replays the events in
-  one transaction (see `docs/development.md`, section 10). It is the only code that writes the
-  table today. A live projector that updates the table when an event arrives can reuse the
-  parser and the same upsert.
+Each of the three upserts changes its row only if the `updated_at` of the event is not older
+than the `updated_at` of the row. A pull request, a repository and an owner each have this time.
+A repository is shared by many pull requests, so the time of the pull request is not enough: an
+old event of one pull request must not undo a newer rename of the repository that another pull
+request caused. Because every write is "newest time wins", the result does not depend on the order
+of the events, and two events at the same time need no lock. If two events have the same
+`updated_at` (the time has a resolution of one second), the one that arrived last wins.
+
+### The live projector
+
+```mermaid
+sequenceDiagram
+    participant G as GitHub
+    participant W as webhooks.py
+    participant S as DeliveryStore
+    participant P as DeliveryProjector
+    participant A as PullRequestProjection (port)
+    G->>W: POST /webhooks/github
+    W->>W: check the signature
+    W->>S: save(delivery)
+    W->>P: project(delivery)
+    alt event is pull_request and is valid
+        P->>A: apply(snapshot)
+        A-->>P: applied or stale
+    else other event, or a payload that cannot be read
+        P-->>W: ignored or invalid
+    end
+    W-->>G: 202
+```
+
+- The listener saves the delivery first. Then it calls `DeliveryProjector.project`
+  (`services/delivery_projector.py`). The projector only handles `pull_request` events. It reads
+  the payload with `parse_pull_request_event`, and it calls the port `PullRequestProjection`
+  (`ports/pull_request_projection.py`). The adapter `PullRequestProjectionPostgresAdapter` writes
+  the three rows in one transaction.
+- `project` returns an `Outcome`: `applied`, `stale` (the table has a newer version of the pull
+  request), `ignored` (an event that no projection uses) or `invalid` (a `pull_request` event
+  that we cannot read). The listener logs it.
+- **A failing projection never fails the webhook.** The delivery is saved already, and a new try
+  by GitHub would not help. If the projection raises an error, the listener logs it, with the
+  advice to run `scripts/rebuild-tables.py`, and still answers 202.
+- `create_app` makes the default projector in the `lifespan` hook, when there is a database pool.
+  A test can give its own `projector`, or none.
+- The tests of the port run against `InMemoryPullRequestProjection` and the Postgres adapter.
+  One test applies the events in every order, and another compares the live table with the
+  rebuilt table.
+
+### The rebuild script
+
+`scripts/rebuild-tables.py --table pull_requests` deletes the rows and replays the events in
+one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1). It repairs
+a table after a missed event or a failed projection, and it makes the table again after a change
+to the projection code.
+
+### Limits
+
 - A projection can only be as complete as the events. If the service was not running when GitHub
   sent an event, the event is missing, and the table is wrong until the delivery is sent again.
+- The `status` column of `webhook_events` does not show if a projection worked. It stays
+  `received`. The log shows the outcome.
+- The projection runs inside the request, before the answer. It is one short transaction. If it
+  becomes slow, move it to a worker (stage 3).
 
 ## What is not here yet
 
-- No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
-  case is planned.
+- The service layer has one use case, `DeliveryProjector`. The listener still calls the
+  `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- Nothing updates the data model tables when an event arrives: only `scripts/rebuild-tables.py` writes `pull_requests` (and the owners and the repositories that it needs). The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
+- The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
 - No job queue and no search. They come in later stages.

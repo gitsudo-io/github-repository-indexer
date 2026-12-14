@@ -1,18 +1,14 @@
 """Tests of scripts/rebuild-tables.py, each with a fresh database (needs the compose Postgres)."""
 
-import copy
-import json
 from collections.abc import Generator
-from pathlib import Path
-from typing import Any
 
 import psycopg
 import pytest
+from payloads import pr_payload
 from postgres_support import apply_migrations, fresh_database, load_script, needs_postgres
 from psycopg.types.json import Jsonb
 
 rebuild = load_script("rebuild-tables.py")
-PAYLOAD = json.loads((Path(__file__).parent / "fixtures" / "pull_request_opened.json").read_text())
 
 pytestmark = needs_postgres
 
@@ -24,19 +20,6 @@ def conn(monkeypatch: pytest.MonkeyPatch) -> Generator[psycopg.Connection]:
         monkeypatch.setenv("INDEXER_DATABASE_URL", url)
         with psycopg.connect(url, autocommit=True) as connection:
             yield connection
-
-
-def pr_payload(
-    *, pr_id: int = 1, number: int = 1, title: str = "Title", state: str = "open",
-    updated_at: str = "2026-12-14T10:00:00Z", repo_id: int = 10, repo_name: str = "indexer",
-) -> dict[str, Any]:  # fmt: skip
-    payload = copy.deepcopy(PAYLOAD)
-    payload["pull_request"].update(
-        id=pr_id, number=number, title=title, state=state, updated_at=updated_at,
-        created_at="2026-12-14T09:00:00Z",
-    )  # fmt: skip
-    payload["repository"].update(id=repo_id, name=repo_name)
-    return payload
 
 
 def add_event(
