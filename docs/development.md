@@ -205,6 +205,10 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
+| `src/indexer/domain/` | Types of the core with no framework: `Delivery` (the headers and the body; a later change adds a subclass for each event type), `Organization`, `Repository` |
+| `src/indexer/ports/` | The ports, as `typing.Protocol`: `DeliveryStore` |
+| `src/indexer/adapters/outbound/` | The adapters of the ports: `DeliveryStoreFileSystemAdapter` (saves files in `tmp/`) |
+| `tests/fakes.py` | Fakes of the ports, for tests: `InMemoryDeliveryStore` |
 | `tests/` | Tests (`pytest`) |
 | `.envrc.example` | Example `direnv` file. Copy it to `.envrc` |
 | `.github/workflows/ci.yml` | CI: lint, format check, type check, tests |
@@ -354,10 +358,10 @@ To change the secret later, change it in the webhook on GitHub and in `GITHUB_WE
 
 `POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where the application runs, logs one line (the event type, the action, the delivery ID, the repository and the files), and returns 202. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<delivery id>` is the `X-GitHub-Delivery` header. It saves two files:
 
-- `<delivery id>` has the HTTP preamble: the request line and the headers.
+- `<delivery id>` has the HTTP headers, one `name: value` line each. The names are in lower case.
 - `<delivery id>.json` has the body, pretty printed.
 
-If the body is not JSON, the application saves one file only. `<delivery id>` then has everything: the preamble, a blank line, and the body as received. The application then answers 400. A redelivery has the same delivery ID, so it replaces the files. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. Storage in the database comes later.
+If the body is not JSON, the application saves one file only. `<delivery id>` then has everything: the headers, a blank line, and the body as received. The application then answers 400. A redelivery has the same delivery ID, so it replaces the files. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. Storage in the database comes later.
 
 | Response | Meaning |
 | :---- | :---- |

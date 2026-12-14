@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from fakes import InMemoryDeliveryStore
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
@@ -102,19 +103,18 @@ def test_delivery_is_rejected_when_no_secret_is_set() -> None:
     assert post(client, PING, "ping").status_code == 503
 
 
-def test_delivery_is_split_into_preamble_and_json_body(client: TestClient, tmp_path: Path) -> None:
+def test_delivery_is_split_into_headers_and_json_body(client: TestClient, tmp_path: Path) -> None:
     response = post(client, ISSUE, "issues")
 
     assert response.status_code == 202
     folder = tmp_path / "9876" / "deliveries"
     assert sorted(path.name for path in folder.iterdir()) == ["abc-123", "abc-123.json"]
-    preamble = (folder / "abc-123").read_text()
-    assert preamble.startswith("POST /webhooks/github\n")
-    assert "x-github-event: issues" in preamble
-    assert "x-github-delivery: abc-123" in preamble
-    assert "x-github-hook-installation-target-id: 9876" in preamble
-    assert "x-hub-signature-256: sha256=" in preamble
-    assert '"action"' not in preamble  # the body is not in the preamble
+    headers_text = (folder / "abc-123").read_text()
+    assert "x-github-event: issues" in headers_text
+    assert "x-github-delivery: abc-123" in headers_text
+    assert "x-github-hook-installation-target-id: 9876" in headers_text
+    assert "x-hub-signature-256: sha256=" in headers_text
+    assert '"action"' not in headers_text  # the body is not in the headers_text
     body = (folder / "abc-123.json").read_text()
     assert json.loads(body) == ISSUE
     assert '"action": "opened"' in body  # pretty printed
@@ -138,7 +138,6 @@ def test_body_that_is_not_json_is_saved_whole_in_one_file(
     folder = tmp_path / "9876" / "deliveries"
     assert [path.name for path in folder.iterdir()] == ["abc-123"]
     text = (folder / "abc-123").read_text()
-    assert text.startswith("POST /webhooks/github\n")
     assert "x-github-delivery: abc-123" in text
     assert text.endswith("\n\npayload=%7B%7D\n")
 
@@ -208,3 +207,16 @@ def test_bad_id_headers_are_rejected(
 
     assert response.status_code == 400
     assert list(tmp_path.iterdir()) == []
+
+
+def test_delivery_goes_to_the_delivery_store_port() -> None:
+    """The endpoint talks to the `DeliveryStore` port. It needs no files and no adapter."""
+    store = InMemoryDeliveryStore()
+    settings = Settings(github_webhook_secret=SecretStr(SECRET))
+    client = TestClient(create_app(settings=settings, delivery_store=store))
+
+    assert post(client, ISSUE, "issues").status_code == 202
+
+    saved = store.deliveries[("9876", "abc-123")]
+    assert json.loads(saved.body) == ISSUE
+    assert saved.event == "issues"
