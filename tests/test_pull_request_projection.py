@@ -209,3 +209,88 @@ def test_every_order_of_the_events_gives_the_same_table(
         )
 
     assert results == {(("closed", "closed", "c"),)}
+
+
+LINKS = "SELECT pull_request_id, label_id FROM pull_request_labels ORDER BY 1, 2"
+LABELS = "SELECT id, repository_id, name, color, updated_at FROM labels ORDER BY id"
+
+
+@needs_postgres
+def test_it_writes_the_labels_and_links_them_to_the_pull_request(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    run(adapter.apply(snapshot(pr_id=5, labels=["bug", "docs"], updated_at=T10)))
+
+    rows = read(database_url, LABELS)
+    assert [(row[1], row[2], row[3]) for row in rows] == [
+        (10, "bug", "d73a4a"),
+        (10, "docs", "d73a4a"),
+    ]
+    assert [row[0] for row in read(database_url, LINKS)] == [5, 5]
+    assert len({row[1] for row in read(database_url, LINKS)}) == 2
+
+
+@needs_postgres
+def test_a_newer_event_replaces_the_labels_of_the_pull_request(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    run(adapter.apply(snapshot(pr_id=5, labels=["bug", "docs"], updated_at=T10)))
+    run(adapter.apply(snapshot(pr_id=5, labels=["docs"], updated_at=T11)))  # "bug" was removed
+
+    names = read(
+        database_url,
+        "SELECT l.name FROM pull_request_labels pl JOIN labels l ON l.id = pl.label_id",
+    )
+    assert names == [("docs",)]
+
+
+@needs_postgres
+def test_an_older_event_does_not_change_the_labels_of_the_pull_request(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    run(adapter.apply(snapshot(pr_id=5, labels=["docs"], updated_at=T11)))
+
+    applied = run(adapter.apply(snapshot(pr_id=5, labels=["bug"], updated_at=T10)))
+
+    assert applied is False
+    names = read(
+        database_url,
+        "SELECT l.name FROM pull_request_labels pl JOIN labels l ON l.id = pl.label_id",
+    )
+    assert names == [("docs",)]
+
+
+@needs_postgres
+def test_a_label_is_shared_by_the_pull_requests_that_use_it(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    run(adapter.apply(snapshot(pr_id=1, number=1, labels=["bug"], updated_at=T10)))
+    run(adapter.apply(snapshot(pr_id=2, number=2, labels=["bug"], updated_at=T11)))
+
+    assert len(read(database_url, LABELS)) == 1
+    assert [row[0] for row in read(database_url, LINKS)] == [1, 2]
+
+
+@needs_postgres
+def test_an_older_event_does_not_change_a_label_that_a_newer_event_wrote(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    newer = pr_payload(pr_id=1, number=1, labels=["bug"], updated_at=T11)
+    newer["pull_request"]["labels"][0]["color"] = "ffffff"  # the label was changed
+    older = pr_payload(pr_id=2, number=2, labels=["bug"], updated_at=T10)
+    run(adapter.apply(parse_pull_request_event(newer)))
+    run(adapter.apply(parse_pull_request_event(older)))
+
+    assert [row[3] for row in read(database_url, LABELS)] == ["ffffff"]
+    assert [row[0] for row in read(database_url, LINKS)] == [1, 2]
+
+
+@needs_postgres
+def test_a_pull_request_with_no_labels_has_no_links(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    run(adapter.apply(snapshot(pr_id=5, labels=["bug"], updated_at=T10)))
+    run(adapter.apply(snapshot(pr_id=5, labels=[], updated_at=T11)))
+
+    assert read(database_url, LINKS) == []
+    assert len(read(database_url, LABELS)) == 1  # the label stays: other pull requests may use it

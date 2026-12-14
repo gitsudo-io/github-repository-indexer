@@ -547,9 +547,9 @@ An error in a file prints the file name and the Postgres message, detail and pos
 
 ## 10. Tables from the events
 
-The tables `pull_requests`, `repositories` and `repository_owners` are projections of `webhook_events`. Two things write them with the same rules:
+The tables `pull_requests`, `pull_request_labels`, `labels`, `repositories` and `repository_owners` are projections of `webhook_events`. Two things write them with the same rules:
 
-- **The live projector.** When a `pull_request` delivery arrives, the service saves it and then updates the three tables in one transaction. The log has one line for the result, for example `Delivery <id>: projection applied`. The result is `applied`, `stale` (the table has a newer version of the pull request, so nothing changed), `ignored` (not a `pull_request` event) or `invalid` (a payload that the projector cannot read). A projection that fails with an error never fails the webhook: GitHub still gets 202, and the log has the error and the advice to run the rebuild. Events can arrive in any order: each row changes only if the event is not older than the row (`updated_at`).
+- **The live projector.** When a `pull_request` delivery arrives, the service saves it and then updates the tables in one transaction. The log has one line for the result, for example `Delivery <id>: projection applied`. The result is `applied`, `stale` (the table has a newer version of the pull request, so nothing changed), `ignored` (not a `pull_request` event) or `invalid` (a payload that the projector cannot read). A projection that fails with an error never fails the webhook: GitHub still gets 202, and the log has the error and the advice to run the rebuild. Events can arrive in any order: each row changes only if the event is not older than the row (`updated_at`).
 - **The rebuild script** (section 10.1), which empties a table and replays all the events.
 
 ### 10.1 Rebuild a table from the events
@@ -557,19 +557,24 @@ The tables `pull_requests`, `repositories` and `repository_owners` are projectio
 `webhook_events` is the source of truth. A table such as `pull_requests` is a projection of it: the script `scripts/rebuild-tables.py` can empty it and fill it again from the events at any time.
 
 ```sh
+uv run scripts/rebuild-tables.py --table owners
+uv run scripts/rebuild-tables.py --table repositories
+uv run scripts/rebuild-tables.py --table labels
 uv run scripts/rebuild-tables.py --table pull_requests
 ```
 
-`--table` is required. Only `pull_requests` is supported today. The script reads `INDEXER_DATABASE_URL`, deletes all the rows of the table, and replays the `pull_request` events. It does this in one transaction. If anything fails, the transaction rolls back and the table keeps its rows.
+`--table` is required, and it is one of `owners`, `repositories`, `labels` and `pull_requests`. The script reads `INDEXER_DATABASE_URL`, deletes all the rows of that table, and replays the `pull_request` events. It does this in one transaction. If anything fails, the transaction rolls back and the table keeps its rows.
+
+Each table is rebuilt alone: the script writes only that table. The only exception is `pull_requests`, which also deletes and makes again its rows in `pull_request_labels` (the `labels` list of each event gives them). The tables point to each other with foreign keys, in this order: `owners`, then `repositories`, then `labels` and `pull_requests`. To rebuild everything, rebuild in that order. If a table needs a table that has old or missing rows, a foreign key fails. This is an accepted risk for now. The script then prints the error and a hint with the table to rebuild first, for example `Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories`. The foreign keys are checked at the commit, so a table that other tables point to (for example `labels`) can be rebuilt while they have rows, if the events name all the rows that they use. If not, the script says which table to rebuild.
 
 How the replay works:
 
 - An event has the whole pull request, not only what changed. So one event is enough to make the row.
 - The events are applied in the order of the `updated_at` of the pull request, and then in the order in which they arrived. An event that is older than the row changes nothing. So the order in which GitHub delivered the events does not matter.
-- The script also writes the repositories and the owners that the events name, because the foreign keys need them. It does not delete them.
+- A label has no time of its own. It gets the `updated_at` of the pull request in the event, so the newest event gives the newest version of a label. The label events (`label`) are saved but not used yet.
 - An event that does not have the fields that we need is skipped with a warning.
 
-The script prints a summary, for example `rebuilt pull_requests: deleted 3, read 10 events, applied 10, older 0, invalid 0`. Here "older" is the number of events that were not applied because the row was newer. Exit codes: 0 for success, 1 for an error, 2 when the arguments or `INDEXER_DATABASE_URL` are not valid.
+The script prints a summary, for example `rebuilt pull_requests: deleted 3, read 10 events, applied 10, older 0, invalid 0`. Here "older" is the number of events that were not applied because the row was newer. For `labels`, the numbers count labels, not events. Exit codes: 0 for success, 1 for an error, 2 when the arguments or `INDEXER_DATABASE_URL` are not valid.
 
 **Keep the events.** If you recreate the database (for example with `--reset`, see 9.2), you lose `webhook_events`, and then nothing can rebuild the tables. GitHub keeps the deliveries of a webhook for only about three days. The files in `tmp/` are not a full copy. The service only misses an event if it is not running when GitHub sends it. A missed event leaves a table wrong, for example a pull request that stays `open` after it was merged. You can send a delivery again from GitHub (see 7.2), and then run the rebuild. If you have the files of the file store (see 7.2), you can load them into the table again (see 10.2).
 
@@ -596,7 +601,7 @@ How it works:
 
 The files have only what the file store saved. The `body` column therefore has the JSON text as saved (pretty printed), not the exact bytes that GitHub sent. The column `payload` is the same JSON, so the rebuild of a table gives the same result.
 
-It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `scripts/rebuild-tables.py`.
+It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `scripts/rebuild-tables.py` for each table, in the order above.
 
 The tests are in `tests/test_local_redelivery.py`. They write the files with the real file store, so they also check that the script reads what the service saves.
 

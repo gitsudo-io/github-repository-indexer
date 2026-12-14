@@ -10,12 +10,23 @@ class InvalidPullRequestEventError(ValueError):
 
 
 @dataclass(frozen=True)
+class LabelSnapshot:
+    """A label of a repository, as one `pull_request` event shows it."""
+
+    id: int
+    name: str
+    color: str
+    description: str | None
+
+
+@dataclass(frozen=True)
 class PullRequestSnapshot:
     """The pull request, its repository and the owner of the repository, as of one event.
 
     Each `pull_request` event has the whole pull request, not only what changed. So one event
     is enough to make the row of the pull request. `updated_at` tells which of two events for
-    the same pull request is newer.
+    the same pull request is newer. `labels` is the full list of the labels that the pull request
+    has at that time (the list is empty when the payload has none).
     """
 
     owner_id: int
@@ -32,6 +43,7 @@ class PullRequestSnapshot:
     state: str
     created_at: datetime
     updated_at: datetime
+    labels: tuple[LabelSnapshot, ...] = ()
 
 
 def parse_pull_request_event(payload: object) -> PullRequestSnapshot:
@@ -61,6 +73,7 @@ def parse_pull_request_event(payload: object) -> PullRequestSnapshot:
         state=state,
         created_at=_time(pull_request, "created_at"),
         updated_at=_time(pull_request, "updated_at"),
+        labels=_labels(pull_request),
     )
 
 
@@ -90,6 +103,26 @@ def _time(obj: dict[str, Any], key: str) -> datetime:
     if value.tzinfo is None:
         raise InvalidPullRequestEventError(f"{key} has no time zone: {text!r}")
     return value
+
+
+def _labels(pull_request: dict[str, Any]) -> tuple[LabelSnapshot, ...]:
+    values = pull_request.get("labels")
+    if values is None:
+        return ()
+    if not isinstance(values, list):
+        raise InvalidPullRequestEventError("pull_request.labels is not a list")
+    labels: dict[int, LabelSnapshot] = {}
+    for value in values:
+        if not isinstance(value, dict):
+            raise InvalidPullRequestEventError("a label is not an object")
+        label = LabelSnapshot(
+            id=_field(value, "id", int),
+            name=_field(value, "name", str),
+            color=_field(value, "color", str),
+            description=_field(value, "description", str, optional=True),
+        )
+        labels[label.id] = label  # a label that is listed twice counts once
+    return tuple(labels.values())
 
 
 def _visibility(repository: dict[str, Any]) -> str:

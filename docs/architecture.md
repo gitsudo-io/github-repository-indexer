@@ -324,7 +324,7 @@ sequenceDiagram
   (`services/delivery_projector.py`). The projector only handles `pull_request` events. It reads
   the payload with `parse_pull_request_event`, and it calls the port `PullRequestProjection`
   (`ports/pull_request_projection.py`). The adapter `PullRequestProjectionPostgresAdapter` writes
-  the three rows in one transaction.
+  the owner, the repository, the labels, the pull request and its label links in one transaction.
 - `project` returns an `Outcome`: `applied`, `stale` (the table has a newer version of the pull
   request), `ignored` (an event that no projection uses) or `invalid` (a `pull_request` event
   that we cannot read). The listener logs it.
@@ -339,8 +339,12 @@ sequenceDiagram
 
 ### The rebuild script
 
-`scripts/rebuild-tables.py --table pull_requests` deletes the rows and replays the events in
-one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1). It repairs
+`scripts/rebuild-tables.py --table <table>` deletes the rows of one table and replays the events
+in one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1). The
+tables are `owners`, `repositories`, `labels` and `pull_requests`, and each one is rebuilt alone
+(`pull_requests` also makes again its rows in `pull_request_labels`). The foreign keys wait until
+the commit, so a table that other tables point to can be rebuilt. If a foreign key fails, the
+script says which table to rebuild first. It repairs
 a table after a missed event or a failed projection, and it makes the table again after a change
 to the projection code.
 
