@@ -1,7 +1,6 @@
 # GitHub repository indexer
 
-A prototype service that receives GitHub webhooks and indexes issues and pull requests for
-lexical (BM25) and semantic (dense vector) search, behind its own API.
+A prototype service that receives GitHub webhooks and indexes issues and pull requests for lexical and semantic search, behind its own API.
 
 It is at an early stage: today it is a FastAPI skeleton with health endpoints.
 

@@ -1,11 +1,8 @@
 # Architecture
 
-This page describes the code as it is now. The plan for later stages is in the build plan.
-The service has one job today: it receives GitHub webhooks, checks them, and saves them.
+This page describes the code as it is now. The plan for later stages is in the build plan. The service has one job today: it receives GitHub webhooks, checks them, and saves them.
 
-The code follows the hexagonal architecture (ports and adapters). The core does not know about
-FastAPI, files or databases. It talks to the outside through ports, which are
-`typing.Protocol` classes. An adapter is a class that implements a port.
+The code follows the hexagonal architecture (ports and adapters). The core does not know about FastAPI, files or databases. It talks to the outside through ports, which are `typing.Protocol` classes. An adapter is a class that implements a port.
 
 ## Overview
 
@@ -22,11 +19,10 @@ flowchart LR
     fs --> files["tmp/{target id}/deliveries/<br/>{kind}/{action}/{ms}[.json]"]
 ```
 
-Postgres is the main store. With `INDEXER_SAVE_DELIVERY_FILES=true`, the dashed path is used: the
-copies adapter saves to Postgres first and then to the files.
+Postgres is the main store. With `INDEXER_SAVE_DELIVERY_FILES=true`, the dashed path is used: the copies adapter saves to Postgres first and then to the files.
 
 | Part | Kind | Where |
-| :---- | :---- | :---- |
+| :-- | :-- | :-- |
 | `webhooks.py` | Inbound adapter (HTTP) | `src/indexer/webhooks.py` |
 | `Delivery`, `Organization`, `Repository` | Domain model | `src/indexer/domain/` |
 | `DeliveryStore` | Port (outbound) | `src/indexer/ports/delivery_store.py` |
@@ -35,29 +31,19 @@ copies adapter saves to Postgres first and then to the files.
 | `DeliveryStoreWithCopiesAdapter` | Adapter (outbound), saves to one store and then to copies | `src/indexer/adapters/outbound/delivery_store_with_copies_adapter.py` |
 | `create_app` | Composition root | `src/indexer/app.py` |
 
-Dependencies point inwards. The domain imports nothing from the other parts. A port imports
-the domain only. An adapter imports the domain, and it may import its port. Only `create_app`
-names an adapter class.
+Dependencies point inwards. The domain imports nothing from the other parts. A port imports the domain only. An adapter imports the domain, and it may import its port. Only `create_app` names an adapter class.
 
 ## The webhook listener
 
-`POST /webhooks/github` is an inbound adapter. It turns an HTTP request into a call on the
-core, and it turns the result into an HTTP response. For each request it does these steps, in
-this order:
+`POST /webhooks/github` is an inbound adapter. It turns an HTTP request into a call on the core, and it turns the result into an HTTP response. For each request it does these steps, in this order:
 
 1. Read the raw body.
-2. If `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty, answer **503**. This cannot
-   happen in normal use: the service does not start without the secret (see "Composition root").
-3. Check `X-Hub-Signature-256`. It must be the HMAC-SHA256 of the raw body, with the secret as
-   the key. The check uses a constant-time compare. If the signature is missing or wrong,
-   answer **401**. The service saves nothing for such a request.
-4. Build a `Delivery` from the headers and the body. If an ID header is missing or not safe,
-   answer **400**.
+2. If `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty, answer **503**. This cannot happen in normal use: the service does not start without the secret (see "Composition root").
+3. Check `X-Hub-Signature-256`. It must be the HMAC-SHA256 of the raw body, with the secret as the key. The check uses a constant-time compare. If the signature is missing or wrong, answer **401**. The service saves nothing for such a request.
+4. Build a `Delivery` from the headers and the body. If an ID header is missing or not safe, answer **400**.
 5. Call `DeliveryStore.save`.
-6. Parse the body as JSON. If it is not a JSON object, answer **400**. The delivery is already
-   saved at this point.
-7. Write one line to the log: the event, the action, the delivery ID, the repository and where
-   the delivery is saved. The log has no payload.
+6. Parse the body as JSON. If it is not a JSON object, answer **400**. The delivery is already saved at this point.
+7. Write one line to the log: the event, the action, the delivery ID, the repository and where the delivery is saved. The log has no payload.
 8. Answer **202**. A `ping` event gets `{"status": "pong"}`.
 
 ```mermaid
@@ -83,7 +69,7 @@ The listener never writes to a file. It only calls the port.
 The domain types are frozen dataclasses. They do no I/O.
 
 | Type | Meaning |
-| :---- | :---- |
+| :-- | :-- |
 | `Delivery` | One verified webhook delivery. It has the `headers` and the `body` (bytes), as received. |
 | `Organization` | The owner of repositories: `id` (the permanent GitHub ID) and `login` (the current name). A user account that owns a repository is also an `Organization`. |
 | `Repository` | `id` (the permanent GitHub ID), `owner` (an `Organization`) and `name`. `full_name` is `{owner.login}/{name}`. |
@@ -91,17 +77,11 @@ The domain types are frozen dataclasses. They do no I/O.
 `Delivery`:
 
 - The names of the headers are in lower case, and the mapping is read-only.
-- `delivery_id` is `X-GitHub-Delivery`. `target_id` is `X-GitHub-Hook-Installation-Target-ID`
-  (for a repository webhook, the repository ID). `event` is `X-GitHub-Event`.
-- A `Delivery` checks its two IDs when it is created. An ID must match `[A-Za-z0-9_-]{1,100}`,
-  or the constructor raises `InvalidDeliveryError`. The IDs become folder and file names, and
-  anyone who can sign a body controls them. This rule means that an adapter can never receive a
-  value such as `../x`.
-- `Delivery` is a base class. A later change can add a subclass for each event type (for
-  example for `issues`) that reads its own fields from the body.
+- `delivery_id` is `X-GitHub-Delivery`. `target_id` is `X-GitHub-Hook-Installation-Target-ID` (for a repository webhook, the repository ID). `event` is `X-GitHub-Event`.
+- A `Delivery` checks its two IDs when it is created. An ID must match `[A-Za-z0-9_-]{1,100}`, or the constructor raises `InvalidDeliveryError`. The IDs become folder and file names, and anyone who can sign a body controls them. This rule means that an adapter can never receive a value such as `../x`.
+- `Delivery` is a base class. A later change can add a subclass for each event type (for example for `issues`) that reads its own fields from the body.
 
-`Organization` and `Repository` are placeholders today. Nothing uses them yet. `id` is the key
-for both, because a name can change when an account or a repository is renamed or moved.
+`Organization` and `Repository` are placeholders today. Nothing uses them yet. `id` is the key for both, because a name can change when an account or a repository is renamed or moved.
 
 ## The delivery store
 
@@ -113,25 +93,17 @@ class DeliveryStore(Protocol):
 ```
 
 - `save` returns where the delivery is now. The listener puts it in the log.
-- GitHub sends a redelivery with the same `X-GitHub-Delivery` ID. What `save` does with it is a
-  choice of the adapter. The file adapter and the in-memory fake add another entry. The Postgres
-  adapter is idempotent: it keeps the first row and returns the same location.
+- GitHub sends a redelivery with the same `X-GitHub-Delivery` ID. What `save` does with it is a choice of the adapter. The file adapter and the in-memory fake add another entry. The Postgres adapter is idempotent: it keeps the first row and returns the same location.
 - An adapter matches the port by its shape. It does not inherit from it.
 
-There are three adapters. `DeliveryStoreFileSystemAdapter(root)` saves a delivery to
-`{root}/{target id}/deliveries/`, in a folder for its kind (see below). `{ms}` is the time of
-the save, in milliseconds since the Unix epoch. The delivery ID is in the `x-github-delivery`
-header of the first file. If a file with that millisecond exists, the adapter uses the next
-millisecond. A redelivery therefore gets its own files:
+There are three adapters. `DeliveryStoreFileSystemAdapter(root)` saves a delivery to `{root}/{target id}/deliveries/`, in a folder for its kind (see below). `{ms}` is the time of the save, in milliseconds since the Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore gets its own files:
 
 | Body | Files |
-| :---- | :---- |
+| :-- | :-- |
 | JSON | `{ms}` has the headers, one `name: value` line each. `{ms}.json` has the body, pretty printed. |
 | Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
 
-The kind comes from the `X-GitHub-Event` header. A pull request also uses the `"action"` of the
-payload (`Delivery.action`, which is None when the body is not a JSON object, has no action, or
-has a name that is not safe for a folder):
+The kind comes from the `X-GitHub-Event` header. A pull request also uses the `"action"` of the payload (`Delivery.action`, which is None when the body is not a JSON object, has no action, or has a name that is not safe for a folder):
 
 ```mermaid
 flowchart TD
@@ -143,19 +115,14 @@ flowchart TD
     action -- no --> pr["deliveries/pull_requests/"]
 ```
 
-A push has no `action`. A `label` event has one (`created`, `edited` or `deleted`), but it has no
-action folder: all the label events go to `deliveries/labels/`. This is a first, simple classification. The Postgres adapter does not use
-it yet.
+A push has no `action`. A `label` event has one (`created`, `edited` or `deleted`), but it has no action folder: all the label events go to `deliveries/labels/`. This is a first, simple classification. The Postgres adapter does not use it yet.
 
-`root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
-git-ignored. The file adapter is for development: it is a copy, and it is off by default.
+`root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is git-ignored. The file adapter is for development: it is a copy, and it is off by default.
 
-`DeliveryStorePostgresAdapter(pool)` saves a delivery as one row of the table `webhook_events`
-(migration `0001-create-webhook-events.sql`). `delivery_id` is the primary key, and the insert
-uses `ON CONFLICT DO NOTHING`, so a redelivery changes nothing. The columns:
+`DeliveryStorePostgresAdapter(pool)` saves a delivery as one row of the table `webhook_events` (migration `0001-create-webhook-events.sql`). `delivery_id` is the primary key, and the insert uses `ON CONFLICT DO NOTHING`, so a redelivery changes nothing. The columns:
 
 | Column | Contents |
-| :---- | :---- |
+| :-- | :-- |
 | `delivery_id` | `X-GitHub-Delivery` (primary key) |
 | `target_id` | `X-GitHub-Hook-Installation-Target-ID` (the repository ID for a repository webhook) |
 | `event`, `action` | `X-GitHub-Event`, and `action` from the payload when there is one |
@@ -164,31 +131,18 @@ uses `ON CONFLICT DO NOTHING`, so a redelivery changes nothing. The columns:
 | `payload` | The body as `jsonb`. It is NULL when the body is not JSON, or has the character U+0000 (`jsonb` cannot hold it) |
 | `received_at`, `status` | `now()` and `received`. `status` is `received`, `processed` or `failed` (the last two are for stage 3) |
 
-`DeliveryStoreWithCopiesAdapter(primary, copies)` saves to `primary` and then to each store in
-`copies`. The primary store is the one that counts: if it fails, `save` fails, and GitHub can send
-the delivery again. If a copy fails, the adapter logs the error and goes on. `save` returns the
-locations of the primary store first, then those of the copies that worked.
+`DeliveryStoreWithCopiesAdapter(primary, copies)` saves to `primary` and then to each store in `copies`. The primary store is the one that counts: if it fails, `save` fails, and GitHub can send the delivery again. If a copy fails, the adapter logs the error and goes on. `save` returns the locations of the primary store first, then those of the copies that worked.
 
 ## Composition root
 
-`create_app(settings, readiness_checks, delivery_store)` in `app.py` builds the application. It
-is the one place that picks the adapters. If you do not give it a `delivery_store`, the
-`lifespan` hook makes the default at start-up: `DeliveryStorePostgresAdapter` on the shared pool.
-With `INDEXER_SAVE_DELIVERY_FILES=true`, it wraps it in a `DeliveryStoreWithCopiesAdapter` that
-also saves the files of `INDEXER_TMP_DIR`. The listener reads the store from
-`app.state.delivery_store`, so it does not know which adapter it uses.
+`create_app(settings, readiness_checks, delivery_store)` in `app.py` builds the application. It is the one place that picks the adapters. If you do not give it a `delivery_store`, the `lifespan` hook makes the default at start-up: `DeliveryStorePostgresAdapter` on the shared pool. With `INDEXER_SAVE_DELIVERY_FILES=true`, it wraps it in a `DeliveryStoreWithCopiesAdapter` that also saves the files of `INDEXER_TMP_DIR`. The listener reads the store from `app.state.delivery_store`, so it does not know which adapter it uses.
 
-The application also has start-up checks. A `lifespan` hook calls `require_webhook_secret`, and
-it raises `MissingWebhookSecretError` if `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty.
-It raises `MissingDatabaseUrlError` if there is no store to make because `INDEXER_DATABASE_URL`
-is not set. A test that gives its own `delivery_store` does not need a database URL. The server
-then stops with "Application startup failed". An empty secret is the same as no
-secret, because an empty key lets anyone sign a delivery.
+The application also has start-up checks. A `lifespan` hook calls `require_webhook_secret`, and it raises `MissingWebhookSecretError` if `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty. It raises `MissingDatabaseUrlError` if there is no store to make because `INDEXER_DATABASE_URL` is not set. A test that gives its own `delivery_store` does not need a database URL. The server then stops with "Application startup failed". An empty secret is the same as no secret, because an empty key lets anyone sign a delivery.
 
 ## Tests
 
 | Test | What it checks |
-| :---- | :---- |
+| :-- | :-- |
 | `tests/test_webhooks.py` | The listener: signatures, status codes, the files that it makes through the real adapter, and one test with a fake store |
 | `tests/test_delivery_store.py` | The contract of the `DeliveryStore` port. The same tests run against `InMemoryDeliveryStore`, the file adapter and the Postgres adapter (skipped without Postgres). It also tests the file layout. |
 | `tests/test_delivery_store_postgres.py` | The Postgres adapter: rows, idempotence, bodies that are not JSON, the default store, and the optional files |
@@ -199,8 +153,7 @@ secret, because an empty key lets anyone sign a delivery.
 | `tests/test_live_projection.py` | The live projector through the endpoint: rows, stale events, a failing projection, and the same table as the rebuild |
 | `tests/fakes.py` | `InMemoryDeliveryStore` and `InMemoryPullRequestProjection`, fakes of the ports for tests |
 
-To add an adapter for a port, add it to the fixture in `tests/test_delivery_store.py`. It then
-runs the same contract tests.
+To add an adapter for a port, add it to the fixture in `tests/test_delivery_store.py`. It then runs the same contract tests.
 
 ## Postgres
 
@@ -208,9 +161,7 @@ runs the same contract tests.
 
 ## The GitHub data model in Postgres
 
-Three tables keep the GitHub data that the service indexes. The `id` columns are the numeric IDs
-that GitHub gives. They do not change when something is renamed, so they are the keys. They are
-projections of the events (see "Projections").
+Three tables keep the GitHub data that the service indexes. The `id` columns are the numeric IDs that GitHub gives. They do not change when something is renamed, so they are the keys. They are projections of the events (see "Projections").
 
 ```mermaid
 erDiagram
@@ -258,25 +209,18 @@ erDiagram
 ```
 
 | Table | Columns | Notes |
-| :---- | :---- | :---- |
+| :-- | :-- | :-- |
 | `repository_owners` | `id`, `name`, `type`, `updated_at` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...). `updated_at` is the time of the newest event that wrote the row |
 | `repositories` | `id`, `owner_id`, `name`, `description`, `visibility`, `updated_at` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`). `updated_at` is the time of the newest event that wrote the row |
 | `labels` | `id`, `repository_id`, `name`, `color`, `description` | `repository_id` references `repositories`. `(repository_id, name)` is unique. `description` can be NULL. The table has no `updated_at`: an event of the type `label` has no time of its own, so the projection will use only the `labels` list of the `pull_request` events (each has the full list, and the time of the pull request guards it) |
 | `pull_request_labels` | `pull_request_id`, `label_id` | The many-to-many association of pull requests and labels. `(pull_request_id, label_id)` is the primary key. Both columns are foreign keys. An index on `label_id` finds the pull requests of a label |
 | `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
 
-Migrations `0002-create-repository-owners-and-repositories.sql`,
-`0003-create-labels.sql` and `0004-create-pull-requests.sql` make them (`0004` makes
-`pull_request_labels` too). There is no `ON DELETE` rule: a foreign key stops the
-delete of a row that others use. A pull request that was merged has the state `closed`: the
-`merged` flag of GitHub is not stored yet.
+Migrations `0002-create-repository-owners-and-repositories.sql`, `0003-create-labels.sql` and `0004-create-pull-requests.sql` make them (`0004` makes `pull_request_labels` too). There is no `ON DELETE` rule: a foreign key stops the delete of a row that others use. A pull request that was merged has the state `closed`: the `merged` flag of GitHub is not stored yet.
 
 ## Projections: tables from the events
 
-The events in `webhook_events` are the source of truth. A table of the data model is a
-projection: it can be deleted and made again from the events at any time. This is event
-sourcing. The first projection is `pull_requests`, with the repositories and the owners that it
-needs. Two pieces of code write it, and they use the same SQL (`pull_request_sql.py`):
+The events in `webhook_events` are the source of truth. A table of the data model is a projection: it can be deleted and made again from the events at any time. This is event sourcing. The first projection is `pull_requests`, with the repositories and the owners that it needs. Two pieces of code write it, and they use the same SQL (`pull_request_sql.py`):
 
 - the **live projector**, which updates the tables when a delivery arrives, and
 - the **rebuild script**, which empties a table and replays all the events.
@@ -290,13 +234,7 @@ flowchart LR
     snapshot --> prs[("pull_requests")]
 ```
 
-Each of the three upserts changes its row only if the `updated_at` of the event is not older
-than the `updated_at` of the row. A pull request, a repository and an owner each have this time.
-A repository is shared by many pull requests, so the time of the pull request is not enough: an
-old event of one pull request must not undo a newer rename of the repository that another pull
-request caused. Because every write is "newest time wins", the result does not depend on the order
-of the events, and two events at the same time need no lock. If two events have the same
-`updated_at` (the time has a resolution of one second), the one that arrived last wins.
+Each of the three upserts changes its row only if the `updated_at` of the event is not older than the `updated_at` of the row. A pull request, a repository and an owner each have this time. A repository is shared by many pull requests, so the time of the pull request is not enough: an old event of one pull request must not undo a newer rename of the repository that another pull request caused. Because every write is "newest time wins", the result does not depend on the order of the events, and two events at the same time need no lock. If two events have the same `updated_at` (the time has a resolution of one second), the one that arrived last wins.
 
 ### The live projector
 
@@ -320,34 +258,17 @@ sequenceDiagram
     W-->>G: 202
 ```
 
-- The listener saves the delivery first. Then it calls `DeliveryProjector.project`
-  (`services/delivery_projector.py`). The projector only handles `pull_request` events. It reads
-  the payload with `parse_pull_request_event`, and it calls the port `PullRequestProjection`
-  (`ports/pull_request_projection.py`). The adapter `PullRequestProjectionPostgresAdapter` writes
-  the owner, the repository, the labels, the pull request and its label links in one transaction.
-- `project` returns an `Outcome`: `applied`, `stale` (the table has a newer version of the pull
-  request), `ignored` (an event that no projection uses) or `invalid` (a `pull_request` event
-  that we cannot read). The listener logs it.
-- **A failing projection never fails the webhook.** The delivery is saved already, and a new try
-  by GitHub would not help. If the projection raises an error, the listener logs it, with the
-  advice to run `scripts/rebuild-tables.py`, and still answers 202.
-- `create_app` makes the default projector in the `lifespan` hook, when there is a database pool.
-  A test can give its own `projector`, or none.
-- The tests of the port run against `InMemoryPullRequestProjection` and the Postgres adapter.
-  One test applies the events in every order, and another compares the live table with the
-  rebuilt table.
+- The listener saves the delivery first. Then it calls `DeliveryProjector.project` (`services/delivery_projector.py`). The projector only handles `pull_request` events. It reads the payload with `parse_pull_request_event`, and it calls the port `PullRequestProjection` (`ports/pull_request_projection.py`). The adapter `PullRequestProjectionPostgresAdapter` writes the owner, the repository, the labels, the pull request and its label links in one transaction.
+- `project` returns an `Outcome`: `applied`, `stale` (the table has a newer version of the pull request), `ignored` (an event that no projection uses) or `invalid` (a `pull_request` event that we cannot read). The listener logs it.
+- **A failing projection never fails the webhook.** The delivery is saved already, and a new try by GitHub would not help. If the projection raises an error, the listener logs it, with the advice to run `scripts/rebuild-tables.py`, and still answers 202.
+- `create_app` makes the default projector in the `lifespan` hook, when there is a database pool. A test can give its own `projector`, or none.
+- The tests of the port run against `InMemoryPullRequestProjection` and the Postgres adapter. One test applies the events in every order, and another compares the live table with the rebuilt table.
 
 ### The rebuild script
 
-`scripts/rebuild-tables.py` deletes the rows of the tables that you ask for and replays the
-events in one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1).
-The tables are `owners`, `repositories`, `labels` and `pull_requests`. You can give one table,
-a list of tables, or `--all`. Each table can be rebuilt alone (`pull_requests` also makes again
-its rows in `pull_request_labels`).
+`scripts/rebuild-tables.py` deletes the rows of the tables that you ask for and replays the events in one transaction, oldest `updated_at` first (see `docs/development.md`, section 10.1). The tables are `owners`, `repositories`, `labels` and `pull_requests`. You can give one table, a list of tables, or `--all`. Each table can be rebuilt alone (`pull_requests` also makes again its rows in `pull_request_labels`).
 
-The script keeps a graph of which table needs which (`DEPENDS_ON`), and it puts the tables you
-ask for in the order of the graph. It reads the events once. For each event it writes the
-tables in that order: for example the labels, and then the pull request that uses them.
+The script keeps a graph of which table needs which (`DEPENDS_ON`), and it puts the tables you ask for in the order of the graph. It reads the events once. For each event it writes the tables in that order: for example the labels, and then the pull request that uses them.
 
 ```mermaid
 flowchart LR
@@ -358,24 +279,17 @@ flowchart LR
     labels --> pull_requests
 ```
 
-The foreign keys wait until the commit, so a table that other tables point to can be rebuilt. If
-a foreign key fails, the script says which table to rebuild with it. It repairs
-a table after a missed event or a failed projection, and it makes the table again after a change
-to the projection code.
+The foreign keys wait until the commit, so a table that other tables point to can be rebuilt. If a foreign key fails, the script says which table to rebuild with it. It repairs a table after a missed event or a failed projection, and it makes the table again after a change to the projection code.
 
 ### Limits
 
-- A projection can only be as complete as the events. If the service was not running when GitHub
-  sent an event, the event is missing, and the table is wrong until the delivery is sent again.
-- The `status` column of `webhook_events` does not show if a projection worked. It stays
-  `received`. The log shows the outcome.
-- The projection runs inside the request, before the answer. It is one short transaction. If it
-  becomes slow, move it to a worker (stage 3).
+- A projection can only be as complete as the events. If the service was not running when GitHub sent an event, the event is missing, and the table is wrong until the delivery is sent again.
+- The `status` column of `webhook_events` does not show if a projection worked. It stays `received`. The log shows the outcome.
+- The projection runs inside the request, before the answer. It is one short transaction. If it becomes slow, move it to a worker (stage 3).
 
 ## What is not here yet
 
-- The service layer has one use case, `DeliveryProjector`. The listener still calls the
-  `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
+- The service layer has one use case, `DeliveryProjector`. The listener still calls the `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
 - The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
 - No job queue and no search. They come in later stages.
