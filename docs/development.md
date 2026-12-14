@@ -202,6 +202,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `.python-version` | The Python version that `uv` uses (3.14) |
 | `src/indexer/` | The application package (`indexer`) |
 | `src/indexer/app.py` | The FastAPI application (`create_app()` and `app`) |
+| `docs/architecture.md` | How the code is built: the webhook listener, the domain model and the store |
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
