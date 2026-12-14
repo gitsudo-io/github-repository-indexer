@@ -1,6 +1,6 @@
 # 0001. Hexagonal architecture: ports are `Protocol`s
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

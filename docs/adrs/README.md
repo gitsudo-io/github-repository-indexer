@@ -16,9 +16,9 @@ Short records of the design decisions that are hard to change, or that a new rea
 
 | ADR | Title | Status |
 | :-- | :-- | :-- |
-| [0001](0001-hexagonal-architecture-with-protocol-ports.md) | Hexagonal architecture: ports are `Protocol`s | Draft |
-| [0002](0002-events-are-the-source-of-truth.md) | Events are the source of truth; tables are projections | Draft |
-| [0003](0003-order-independent-pull-request-projection.md) | The pull request projection does not depend on the order of the events | Draft |
-| [0004](0004-postgres-for-event-store-and-search.md) | Postgres for the event store and the search | Draft |
-| [0005](0005-plain-sql-migrations.md) | Plain SQL migrations, edited in place while we can reset | Draft |
-| [0006](0006-webhook-handling-rules.md) | Webhook handling rules | Draft |
+| [0001](0001-hexagonal-architecture-with-protocol-ports.md) | Hexagonal architecture: ports are `Protocol`s | Accepted |
+| [0002](0002-events-are-the-source-of-truth.md) | Events are the source of truth; tables are projections | Accepted |
+| [0003](0003-order-independent-pull-request-projection.md) | The pull request projection does not depend on the order of the events | Accepted |
+| [0004](0004-postgres-for-event-store-and-search.md) | Postgres for the event store and the search | Accepted |
+| [0005](0005-plain-sql-migrations.md) | Plain SQL migrations, append-only | Accepted |
+| [0006](0006-webhook-handling-rules.md) | Webhook handling rules | Accepted |

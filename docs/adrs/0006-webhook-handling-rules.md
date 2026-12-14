@@ -1,6 +1,6 @@
 # 0006. Webhook handling rules
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
