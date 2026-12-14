@@ -23,7 +23,7 @@ The raw deliveries are the source of truth. The other tables are projections, an
 - A new column or a changed rule needs only a migration and a rebuild. We do not write one-time data fixes.
 - We can reset the database during the prototype. The files of the file store, loaded with `scripts/local-redelivery.py`, bring the events back.
 - **Missed events are lost.** If the service is not running when GitHub sends an event, and nobody redelivers it within about three days, a table stays wrong (for example, a pull request stays `open` after it was merged). The live projection and the rebuild cannot fix this.
-- The events grow without limit. This is fine for now. We may need later to compact or archive old events.
+- The events grow without limit. This is fine for now. A later stage may need to compact or archive old events.
 - A projection is only as good as the event. Some data is not in any event (for example, the changed file paths). It needs the GitHub API, and then it needs its own rule.
 - `webhook_events.status` is not used yet: it stays `received`.
 
