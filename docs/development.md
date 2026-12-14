@@ -220,6 +220,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Without it, `POST /webhooks/github` answers 503. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment |
+| `INDEXER_TMP_DIR` | `tmp` | Folder where the application saves the webhook deliveries |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
 ## 4. Run the application
@@ -270,13 +271,13 @@ uv run ruff format
 
 ## 6. Test the webhook
 
-`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. It logs the whole request (the request line, the headers and the body) before it checks the signature, so rejected deliveries show too. Then it logs the event type, the action, the delivery ID and the repository, and returns 202. Storage comes later.
+`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it saves the delivery to `tmp/<target id>/deliveries/<delivery id>` in the folder where the application runs, logs one line (the event type, the action, the delivery ID, the repository and the file), and returns 202. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<delivery id>` is the `X-GitHub-Delivery` header. The file is the request as text: the request line, the headers, a blank line, and the body (a JSON body is pretty printed). A redelivery has the same delivery ID, so it replaces the file. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. Storage in the database comes later.
 
 | Response | Meaning |
 | :---- | :---- |
 | 202 | The signature is valid. A `ping` event gets `{"status":"pong"}` |
 | 401 | The signature is missing or wrong |
-| 400 | The signature is valid, but the body is not a JSON object |
+| 400 | The signature is valid, but the body is not a JSON object, or a header (`X-GitHub-Delivery` or `X-GitHub-Hook-Installation-Target-ID`) is missing or has characters other than letters, digits, `_` and `-` |
 | 503 | `INDEXER_GITHUB_WEBHOOK_SECRET` is not set |
 
 Choose a long random secret, for example with `openssl rand -hex 32`. Put the same value in the webhook on GitHub (the **Secret** field) and in `GITHUB_WEBHOOK_SECRET` in your environment. Then run `direnv allow` again, and restart the application.

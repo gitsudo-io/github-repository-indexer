@@ -1,14 +1,18 @@
 """GitHub webhook receiver.
 
 Each delivery must carry a valid `X-Hub-Signature-256` header (HMAC-SHA256 of the raw
-body, with the webhook secret as key). The endpoint logs the event and answers it.
-Nothing is stored yet. That comes in stage 2.
+body, with the webhook secret as key). The endpoint saves each valid delivery to
+`{tmp_dir}/{target id}/deliveries/{delivery id}` (see `save_delivery`), logs a short line
+and answers it. The database comes in stage 2.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
+import re
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
@@ -19,6 +23,10 @@ logger = logging.getLogger("indexer.webhooks")
 router = APIRouter(tags=["webhooks"])
 
 SIGNATURE_PREFIX = "sha256="
+
+# The ID headers become folder names, and anyone who can sign a body controls them.
+# Allow only letters, digits, `_` and `-`, so a value can never leave the folder.
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
 class Received(BaseModel):
@@ -37,20 +45,29 @@ def signature_is_valid(secret: bytes, body: bytes, signature: str | None) -> boo
     return hmac.compare_digest(sign(secret, body), signature)
 
 
-def log_request(request: Request, body: bytes) -> None:
-    """Log the whole request: request line, headers and body (JSON is pretty printed)."""
+def format_request(request: Request, body: bytes) -> str:
+    """Return the request as text: request line, headers, a blank line, then the body.
+
+    A JSON body is pretty printed. Any other body is shown as received.
+    """
     try:
         text = json.dumps(json.loads(body), indent=2)
     except ValueError:
         text = body.decode("utf-8", errors="replace")
     headers = "\n".join(f"{name}: {value}" for name, value in request.headers.items())
-    logger.info(
-        "Received %s %s\n%s\n\n%s\n--- end of request ---",
-        request.method,
-        request.url.path,
-        headers,
-        text,
-    )
+    return f"{request.method} {request.url.path}\n{headers}\n\n{text}\n"
+
+
+def save_delivery(tmp_dir: Path, target_id: str, delivery_id: str, text: str) -> Path:
+    """Save the text of a delivery to `{tmp_dir}/{target_id}/deliveries/{delivery_id}`.
+
+    GitHub sends a redelivery with the same delivery ID, so it replaces the file.
+    """
+    folder = tmp_dir / target_id / "deliveries"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / delivery_id
+    path.write_text(text)
+    return path
 
 
 @router.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)
@@ -59,11 +76,12 @@ async def github_webhook(
     x_hub_signature_256: Annotated[str | None, Header()] = None,
     x_github_event: Annotated[str | None, Header()] = None,
     x_github_delivery: Annotated[str | None, Header()] = None,
+    x_github_hook_installation_target_id: Annotated[str | None, Header()] = None,
 ) -> Received:
-    """Verify the delivery, log it, and acknowledge it."""
+    """Verify the delivery, save it, log it, and acknowledge it."""
     body = await request.body()
-    log_request(request, body)
-    secret = request.app.state.settings.github_webhook_secret
+    settings = request.app.state.settings
+    secret = settings.github_webhook_secret
     if secret is None:
         logger.error("INDEXER_GITHUB_WEBHOOK_SECRET is not set. Rejecting the delivery.")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Webhook secret is not set")
@@ -79,14 +97,34 @@ async def github_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Body is not a JSON object")
 
+    target_id = x_github_hook_installation_target_id
+    if not (
+        target_id
+        and x_github_delivery
+        and SAFE_ID.fullmatch(target_id)
+        and SAFE_ID.fullmatch(x_github_delivery)
+    ):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Missing or invalid X-GitHub-Delivery or X-GitHub-Hook-Installation-Target-ID",
+        )
+    path = await asyncio.to_thread(
+        save_delivery,
+        settings.tmp_dir,
+        target_id,
+        x_github_delivery,
+        format_request(request, body),
+    )
+
     repository = payload.get("repository")
     repo = repository.get("full_name") if isinstance(repository, dict) else None
     logger.info(
-        "Delivery %s: event=%s action=%s repo=%s",
+        "Delivery %s: event=%s action=%s repo=%s saved to %s",
         x_github_delivery,
         x_github_event,
         payload.get("action"),
         repo,
+        path,
     )
     if x_github_event == "ping":
         return Received(status="pong")

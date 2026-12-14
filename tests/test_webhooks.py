@@ -1,13 +1,15 @@
 import json
+from pathlib import Path
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
 
 from indexer.app import create_app
 from indexer.config import Settings
-from indexer.webhooks import sign
+from indexer.webhooks import format_request, sign
 
 SECRET = "It's a Secret to Everybody"
 PING = {"zen": "Keep it logically awesome.", "hook_id": 1, "repository": {"full_name": "o/r"}}
@@ -15,17 +17,25 @@ ISSUE = {"action": "opened", "issue": {"number": 7}, "repository": {"full_name":
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(create_app(settings=Settings(github_webhook_secret=SecretStr(SECRET))))
+def client(tmp_path: Path) -> TestClient:
+    settings = Settings(github_webhook_secret=SecretStr(SECRET), tmp_dir=tmp_path)
+    return TestClient(create_app(settings=settings))
 
 
-def post(client: TestClient, payload: object, event: str, signature: str | None = "") -> Response:
+def post(
+    client: TestClient,
+    payload: object,
+    event: str,
+    signature: str | None = "",
+    delivery: str | None = "abc-123",
+    target_id: str | None = "9876",
+) -> Response:
     body = json.dumps(payload).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-GitHub-Event": event,
-        "X-GitHub-Delivery": "abc-123",
-    }
+    headers = {"Content-Type": "application/json", "X-GitHub-Event": event}
+    if delivery is not None:
+        headers["X-GitHub-Delivery"] = delivery
+    if target_id is not None:
+        headers["X-GitHub-Hook-Installation-Target-ID"] = target_id
     if signature is not None:
         headers["X-Hub-Signature-256"] = signature or sign(SECRET.encode(), body)
     return client.post("/webhooks/github", content=body, headers=headers)
@@ -104,15 +114,72 @@ def test_delivery_is_rejected_when_no_secret_is_set() -> None:
     assert post(client, PING, "ping").status_code == 503
 
 
-def test_whole_request_is_logged_even_when_rejected(
-    client: TestClient, caplog: pytest.LogCaptureFixture
+def test_delivery_is_saved(client: TestClient, tmp_path: Path) -> None:
+    response = post(client, ISSUE, "issues")
+
+    assert response.status_code == 202
+    text = (tmp_path / "9876" / "deliveries" / "abc-123").read_text()
+    request_line, _, rest = text.partition("\n")
+    headers, _, body = rest.partition("\n\n")
+    assert request_line == "POST /webhooks/github"
+    assert "x-github-event: issues" in headers
+    assert "x-github-delivery: abc-123" in headers
+    assert "x-github-hook-installation-target-id: 9876" in headers
+    assert "x-hub-signature-256: sha256=" in headers
+    assert json.loads(body) == ISSUE
+    assert '"action": "opened"' in body  # pretty printed
+
+
+def test_body_that_is_not_json_is_saved_as_received() -> None:
+    # A signed body that is not JSON gets 400 and is not saved, so test the text alone.
+    request = Request({"type": "http", "method": "POST", "path": "/x", "headers": []})
+
+    assert format_request(request, b"a=1&b=2") == "POST /x\n\n\na=1&b=2\n"
+
+
+def test_redelivery_replaces_the_saved_file(client: TestClient, tmp_path: Path) -> None:
+    post(client, ISSUE, "issues")
+    post(client, {**ISSUE, "action": "closed"}, "issues")
+
+    text = (tmp_path / "9876" / "deliveries" / "abc-123").read_text()
+    assert '"action": "closed"' in text
+    assert '"action": "opened"' not in text
+
+
+def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+
+    post(client, ISSUE, "issues")
+
+    assert "issue" not in caplog.text.replace("event=issues", "")
+    assert "x-hub-signature-256" not in caplog.text
+
+
+@pytest.mark.parametrize("signature", [None, "sha256=" + "0" * 64])
+def test_rejected_delivery_is_not_saved(
+    client: TestClient, tmp_path: Path, signature: str | None
 ) -> None:
-    caplog.set_level("INFO", logger="indexer.webhooks")
+    assert post(client, ISSUE, "issues", signature=signature).status_code == 401
 
-    response = post(client, ISSUE, "issues", signature="sha256=" + "0" * 64)
+    assert list(tmp_path.iterdir()) == []
 
-    assert response.status_code == 401
-    assert "Received POST /webhooks/github" in caplog.text
-    assert "x-github-event: issues" in caplog.text
-    assert "x-hub-signature-256: sha256=" in caplog.text
-    assert '"action": "opened"' in caplog.text
+
+@pytest.mark.parametrize(
+    ("delivery", "target_id"),
+    [
+        (None, "9876"),
+        ("abc-123", None),
+        ("../../escape", "9876"),
+        ("abc-123", "../escape"),
+        ("a/b", "9876"),
+        ("..", "9876"),
+        ("abc-123", ""),
+    ],
+)
+def test_bad_id_headers_are_rejected(
+    client: TestClient, tmp_path: Path, delivery: str | None, target_id: str | None
+) -> None:
+    response = post(client, ISSUE, "issues", delivery=delivery, target_id=target_id)
+
+    assert response.status_code == 400
+    assert list(tmp_path.iterdir()) == []

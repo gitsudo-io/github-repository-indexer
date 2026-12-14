@@ -1,6 +1,7 @@
 """Application settings, read from the environment."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     port: int = 8080
     log_level: LogLevel = "info"
     github_webhook_secret: SecretStr | None = None
+    tmp_dir: Path = Path("tmp")
 
 
 @lru_cache
