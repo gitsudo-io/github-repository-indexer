@@ -271,13 +271,18 @@ uv run ruff format
 
 ## 6. Test the webhook
 
-`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it saves the delivery to `tmp/<target id>/deliveries/<delivery id>` in the folder where the application runs, logs one line (the event type, the action, the delivery ID, the repository and the file), and returns 202. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<delivery id>` is the `X-GitHub-Delivery` header. The file is the request as text: the request line, the headers, a blank line, and the body (a JSON body is pretty printed). A redelivery has the same delivery ID, so it replaces the file. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. Storage in the database comes later.
+`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. After a valid signature, it saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where the application runs, logs one line (the event type, the action, the delivery ID, the repository and the files), and returns 202. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<delivery id>` is the `X-GitHub-Delivery` header. It saves two files:
+
+- `<delivery id>` has the HTTP preamble: the request line and the headers.
+- `<delivery id>.json` has the body, pretty printed.
+
+If the body is not JSON, the application saves one file only. `<delivery id>` then has everything: the preamble, a blank line, and the body as received. The application then answers 400. A redelivery has the same delivery ID, so it replaces the files. The `tmp/` folder is git-ignored. The setting `INDEXER_TMP_DIR` changes its place. The application does not log the payload, and it does not save a delivery with a wrong signature. Storage in the database comes later.
 
 | Response | Meaning |
 | :---- | :---- |
 | 202 | The signature is valid. A `ping` event gets `{"status":"pong"}` |
 | 401 | The signature is missing or wrong |
-| 400 | The signature is valid, but the body is not a JSON object, or a header (`X-GitHub-Delivery` or `X-GitHub-Hook-Installation-Target-ID`) is missing or has characters other than letters, digits, `_` and `-` |
+| 400 | The signature is valid, but the body is not a JSON object (a body that is not JSON is still saved, see above), or a header (`X-GitHub-Delivery` or `X-GitHub-Hook-Installation-Target-ID`) is missing or has characters other than letters, digits, `_` and `-` |
 | 503 | `INDEXER_GITHUB_WEBHOOK_SECRET` is not set |
 
 Choose a long random secret, for example with `openssl rand -hex 32`. Put the same value in the webhook on GitHub (the **Secret** field) and in `GITHUB_WEBHOOK_SECRET` in your environment. Then run `direnv allow` again, and restart the application.

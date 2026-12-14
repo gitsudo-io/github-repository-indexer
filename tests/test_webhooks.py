@@ -2,14 +2,13 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi import Request
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
 
 from indexer.app import create_app
 from indexer.config import Settings
-from indexer.webhooks import format_request, sign
+from indexer.webhooks import sign
 
 SECRET = "It's a Secret to Everybody"
 PING = {"zen": "Keep it logically awesome.", "hook_id": 1, "repository": {"full_name": "o/r"}}
@@ -93,17 +92,6 @@ def test_signature_without_prefix_is_rejected(client: TestClient) -> None:
     assert post(client, PING, "ping", signature=signature).status_code == 401
 
 
-def test_body_that_is_not_json_is_rejected(client: TestClient) -> None:
-    body = b"not json"
-    response = client.post(
-        "/webhooks/github",
-        content=body,
-        headers={"X-Hub-Signature-256": sign(SECRET.encode(), body)},
-    )
-
-    assert response.status_code == 400
-
-
 def test_body_that_is_not_an_object_is_rejected(client: TestClient) -> None:
     assert post(client, [1, 2], "ping").status_code == 400
 
@@ -114,36 +102,73 @@ def test_delivery_is_rejected_when_no_secret_is_set() -> None:
     assert post(client, PING, "ping").status_code == 503
 
 
-def test_delivery_is_saved(client: TestClient, tmp_path: Path) -> None:
+def test_delivery_is_split_into_preamble_and_json_body(client: TestClient, tmp_path: Path) -> None:
     response = post(client, ISSUE, "issues")
 
     assert response.status_code == 202
-    text = (tmp_path / "9876" / "deliveries" / "abc-123").read_text()
-    request_line, _, rest = text.partition("\n")
-    headers, _, body = rest.partition("\n\n")
-    assert request_line == "POST /webhooks/github"
-    assert "x-github-event: issues" in headers
-    assert "x-github-delivery: abc-123" in headers
-    assert "x-github-hook-installation-target-id: 9876" in headers
-    assert "x-hub-signature-256: sha256=" in headers
+    folder = tmp_path / "9876" / "deliveries"
+    assert sorted(path.name for path in folder.iterdir()) == ["abc-123", "abc-123.json"]
+    preamble = (folder / "abc-123").read_text()
+    assert preamble.startswith("POST /webhooks/github\n")
+    assert "x-github-event: issues" in preamble
+    assert "x-github-delivery: abc-123" in preamble
+    assert "x-github-hook-installation-target-id: 9876" in preamble
+    assert "x-hub-signature-256: sha256=" in preamble
+    assert '"action"' not in preamble  # the body is not in the preamble
+    body = (folder / "abc-123.json").read_text()
     assert json.loads(body) == ISSUE
     assert '"action": "opened"' in body  # pretty printed
 
 
-def test_body_that_is_not_json_is_saved_as_received() -> None:
-    # A signed body that is not JSON gets 400 and is not saved, so test the text alone.
-    request = Request({"type": "http", "method": "POST", "path": "/x", "headers": []})
+def test_body_that_is_not_json_is_saved_whole_in_one_file(
+    client: TestClient, tmp_path: Path
+) -> None:
+    body = b"payload=%7B%7D"
+    response = client.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "X-Hub-Signature-256": sign(SECRET.encode(), body),
+            "X-GitHub-Delivery": "abc-123",
+            "X-GitHub-Hook-Installation-Target-ID": "9876",
+        },
+    )
 
-    assert format_request(request, b"a=1&b=2") == "POST /x\n\n\na=1&b=2\n"
+    assert response.status_code == 400
+    folder = tmp_path / "9876" / "deliveries"
+    assert [path.name for path in folder.iterdir()] == ["abc-123"]
+    text = (folder / "abc-123").read_text()
+    assert text.startswith("POST /webhooks/github\n")
+    assert "x-github-delivery: abc-123" in text
+    assert text.endswith("\n\npayload=%7B%7D\n")
 
 
-def test_redelivery_replaces_the_saved_file(client: TestClient, tmp_path: Path) -> None:
+def test_json_file_of_an_earlier_delivery_is_removed_when_the_body_is_not_json(
+    client: TestClient, tmp_path: Path
+) -> None:
+    post(client, ISSUE, "issues")
+    body = b"not json"
+    client.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "X-Hub-Signature-256": sign(SECRET.encode(), body),
+            "X-GitHub-Delivery": "abc-123",
+            "X-GitHub-Hook-Installation-Target-ID": "9876",
+        },
+    )
+
+    folder = tmp_path / "9876" / "deliveries"
+    assert [path.name for path in folder.iterdir()] == ["abc-123"]
+
+
+def test_redelivery_replaces_the_saved_files(client: TestClient, tmp_path: Path) -> None:
     post(client, ISSUE, "issues")
     post(client, {**ISSUE, "action": "closed"}, "issues")
 
-    text = (tmp_path / "9876" / "deliveries" / "abc-123").read_text()
-    assert '"action": "closed"' in text
-    assert '"action": "opened"' not in text
+    body = (tmp_path / "9876" / "deliveries" / "abc-123.json").read_text()
+    assert '"action": "closed"' in body
+    assert '"action": "opened"' not in body
 
 
 def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:

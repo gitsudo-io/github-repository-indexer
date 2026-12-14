@@ -2,7 +2,7 @@
 
 Each delivery must carry a valid `X-Hub-Signature-256` header (HMAC-SHA256 of the raw
 body, with the webhook secret as key). The endpoint saves each valid delivery to
-`{tmp_dir}/{target id}/deliveries/{delivery id}` (see `save_delivery`), logs a short line
+`{tmp_dir}/{target id}/deliveries/` (see `save_delivery`), logs a short line
 and answers it. The database comes in stage 2.
 """
 
@@ -45,29 +45,36 @@ def signature_is_valid(secret: bytes, body: bytes, signature: str | None) -> boo
     return hmac.compare_digest(sign(secret, body), signature)
 
 
-def format_request(request: Request, body: bytes) -> str:
-    """Return the request as text: request line, headers, a blank line, then the body.
-
-    A JSON body is pretty printed. Any other body is shown as received.
-    """
-    try:
-        text = json.dumps(json.loads(body), indent=2)
-    except ValueError:
-        text = body.decode("utf-8", errors="replace")
+def format_preamble(request: Request) -> str:
+    """Return the HTTP preamble as text: the request line, then the headers."""
     headers = "\n".join(f"{name}: {value}" for name, value in request.headers.items())
-    return f"{request.method} {request.url.path}\n{headers}\n\n{text}\n"
+    return f"{request.method} {request.url.path}\n{headers}\n"
 
 
-def save_delivery(tmp_dir: Path, target_id: str, delivery_id: str, text: str) -> Path:
-    """Save the text of a delivery to `{tmp_dir}/{target_id}/deliveries/{delivery_id}`.
+def save_delivery(
+    tmp_dir: Path, target_id: str, delivery_id: str, preamble: str, body: bytes
+) -> list[Path]:
+    """Save a delivery to `{tmp_dir}/{target_id}/deliveries/` and return the files.
 
-    GitHub sends a redelivery with the same delivery ID, so it replaces the file.
+    A body that is JSON is split off. `{delivery_id}` then has the preamble only, and
+    `{delivery_id}.json` has the body, pretty printed. If the body is not JSON, `{delivery_id}`
+    has everything: the preamble, a blank line, and the body as received.
+
+    GitHub sends a redelivery with the same delivery ID, so it replaces the files.
     """
     folder = tmp_dir / target_id / "deliveries"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / delivery_id
-    path.write_text(text)
-    return path
+    json_path = folder / f"{delivery_id}.json"
+    try:
+        text = json.dumps(json.loads(body), indent=2)
+    except ValueError:
+        path.write_text(f"{preamble}\n{body.decode('utf-8', errors='replace')}\n")
+        json_path.unlink(missing_ok=True)  # an earlier delivery with this ID had JSON
+        return [path]
+    path.write_text(preamble)
+    json_path.write_text(text + "\n")
+    return [path, json_path]
 
 
 @router.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)
@@ -90,13 +97,6 @@ async def github_webhook(
         logger.warning("Rejected delivery %s: bad or missing signature", x_github_delivery)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature")
 
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Body is not JSON") from None
-    if not isinstance(payload, dict):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Body is not a JSON object")
-
     target_id = x_github_hook_installation_target_id
     if not (
         target_id
@@ -108,13 +108,22 @@ async def github_webhook(
             status.HTTP_400_BAD_REQUEST,
             "Missing or invalid X-GitHub-Delivery or X-GitHub-Hook-Installation-Target-ID",
         )
-    path = await asyncio.to_thread(
+    paths = await asyncio.to_thread(
         save_delivery,
         settings.tmp_dir,
         target_id,
         x_github_delivery,
-        format_request(request, body),
+        format_preamble(request),
+        body,
     )
+
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        logger.warning("Delivery %s: the body is not JSON. Saved to %s", x_github_delivery, paths)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Body is not JSON") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Body is not a JSON object")
 
     repository = payload.get("repository")
     repo = repository.get("full_name") if isinstance(repository, dict) else None
@@ -124,7 +133,7 @@ async def github_webhook(
         x_github_event,
         payload.get("action"),
         repo,
-        path,
+        ", ".join(str(path) for path in paths),
     )
     if x_github_event == "ping":
         return Received(status="pong")
