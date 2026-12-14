@@ -185,6 +185,25 @@ def test_redelivery_is_saved_as_another_entry(client: TestClient, tmp_path: Path
     assert any('"action": "closed"' in body for body in bodies)
 
 
+def test_pull_requests_and_pushes_are_saved_in_their_own_folders(
+    client: TestClient, tmp_path: Path
+) -> None:
+    pull_request = {"action": "opened", "pull_request": {"number": 3}, "repository": {}}
+    push = {"ref": "refs/heads/main", "commits": [], "repository": {}}
+
+    assert post(client, pull_request, "pull_request", delivery="d-pr").status_code == 202
+    assert post(client, push, "push", delivery="d-push").status_code == 202
+    assert post(client, ISSUE, "issues", delivery="d-issue").status_code == 202
+
+    base = tmp_path / "9876" / "deliveries"
+    assert sorted(path.suffix for path in (base / "pull_requests" / "opened").iterdir()) == [
+        "",
+        ".json",
+    ]
+    assert sorted(path.suffix for path in (base / "push").iterdir()) == ["", ".json"]
+    assert sorted(path.name for path in base.iterdir() if path.is_file())  # `issues` stays here
+
+
 def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("DEBUG")
 

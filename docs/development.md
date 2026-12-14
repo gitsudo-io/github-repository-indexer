@@ -406,7 +406,15 @@ For debugging, you can also save each delivery as files. Set this in `.envrc`:
 export INDEXER_SAVE_DELIVERY_FILES=true
 ```
 
-The application then saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where it runs, in addition to the row. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). `<ms>` is the time of the save, in milliseconds since the Unix epoch. The delivery ID is in the headers file. It saves two files:
+The application then saves the delivery in the folder `tmp/<target id>/deliveries/`, in the folder where it runs, in addition to the row. `<target id>` is the `X-GitHub-Hook-Installation-Target-ID` header (the ID of the repository). The folder depends on the kind of the delivery:
+
+| Event (`X-GitHub-Event`) | Folder |
+| :---- | :---- |
+| `pull_request` | `deliveries/pull_requests/<action>/`, where `<action>` is the `"action"` of the payload: `opened`, `synchronize`, `closed`, ... Without a usable action (it is missing, or not a safe name), `deliveries/pull_requests/` |
+| `push` | `deliveries/push/` |
+| any other (`ping`, `create`, `issues`, ...) | `deliveries/` |
+
+`<ms>` is the time of the save, in milliseconds since the Unix epoch. The delivery ID is in the headers file. It saves two files in that folder:
 
 - `<ms>` has the HTTP headers, one `name: value` line each. The names are in lower case.
 - `<ms>.json` has the body, pretty printed.

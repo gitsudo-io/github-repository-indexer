@@ -21,7 +21,7 @@ GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ─�
                                            DeliveryStoreFileSystemAdapter
                                                            │
                                                            ▼
-                                          tmp/{target id}/deliveries/{ms}[.json]
+                                          tmp/{target id}/deliveries/[kind/]{ms}[.json]
 ```
 
 | Part | Kind | Where |
@@ -102,8 +102,8 @@ class DeliveryStore(Protocol):
 - An adapter matches the port by its shape. It does not inherit from it.
 
 There are three adapters. `DeliveryStoreFileSystemAdapter(root)` saves a delivery to
-`{root}/{target id}/deliveries/`. `{ms}` is the time of the save, in milliseconds since the
-Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
+`{root}/{target id}/deliveries/`, in a folder for its kind (see below). `{ms}` is the time of
+the save, in milliseconds since the Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
 with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore
 gets its own files:
 
@@ -111,6 +111,18 @@ gets its own files:
 | :---- | :---- |
 | JSON | `{ms}` has the headers, one `name: value` line each. `{ms}.json` has the body, pretty printed. |
 | Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
+
+The kind comes from the `X-GitHub-Event` header. A pull request also uses the `"action"` of the
+payload (`Delivery.action`, which is None when the body is not a JSON object, has no action, or
+has a name that is not safe for a folder):
+
+| Event | Folder |
+| :---- | :---- |
+| `pull_request` | `deliveries/pull_requests/{action}/`, or `deliveries/pull_requests/` without a usable action |
+| `push` | `deliveries/push/` (a push has no `action`) |
+| any other | `deliveries/` |
+
+This is a first, simple classification. The Postgres adapter does not use it yet.
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
 git-ignored. The file adapter is for development: it is a copy, and it is off by default.
