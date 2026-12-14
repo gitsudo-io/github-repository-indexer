@@ -1,0 +1,123 @@
+"""Tests of the GitHub data model that the migrations make (needs the compose Postgres)."""
+
+from collections.abc import Generator
+
+import psycopg
+import pytest
+from postgres_support import apply_migrations, fresh_database, needs_postgres
+
+pytestmark = needs_postgres
+
+
+@pytest.fixture
+def conn() -> Generator[psycopg.Connection]:
+    with fresh_database() as url:
+        apply_migrations(url)
+        with psycopg.connect(url, autocommit=True) as connection:
+            yield connection
+
+
+def columns(conn: psycopg.Connection, table: str) -> dict[str, tuple[str, str]]:
+    rows = conn.execute(
+        "SELECT column_name, data_type, is_nullable FROM information_schema.columns"
+        " WHERE table_schema = current_schema() AND table_name = %s",
+        (table,),
+    ).fetchall()
+    return {name: (data_type, nullable) for name, data_type, nullable in rows}
+
+
+def add_repository(conn: psycopg.Connection) -> None:
+    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization')")
+    conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', NULL, 'public')")
+
+
+def test_repository_owners_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "repository_owners") == {
+        "id": ("bigint", "NO"),
+        "name": ("text", "NO"),
+        "type": ("text", "NO"),
+    }
+
+
+def test_repositories_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "repositories") == {
+        "id": ("bigint", "NO"),
+        "owner_id": ("bigint", "NO"),
+        "name": ("text", "NO"),
+        "description": ("text", "YES"),
+        "visibility": ("text", "NO"),
+    }
+
+
+def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "pull_requests") == {
+        "id": ("bigint", "NO"),
+        "repository_id": ("bigint", "NO"),
+        "number": ("integer", "NO"),
+        "title": ("text", "NO"),
+        "body": ("text", "YES"),
+        "state": ("text", "NO"),
+    }
+
+
+def test_a_repository_needs_an_owner(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO repositories VALUES (10, 99, 'indexer', NULL, 'public')")
+
+
+@pytest.mark.parametrize("visibility", ["public", "private", "internal"])
+def test_a_repository_accepts_each_visibility(conn: psycopg.Connection, visibility: str) -> None:
+    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization')")
+
+    conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', 'A', %s)", (visibility,))
+
+
+def test_a_repository_rejects_another_visibility(conn: psycopg.Connection) -> None:
+    conn.execute("INSERT INTO repository_owners VALUES (1, 'gitsudo-io', 'Organization')")
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("INSERT INTO repositories VALUES (10, 1, 'indexer', NULL, 'secret')")
+
+
+def test_a_pull_request_needs_a_repository(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO pull_requests VALUES (100, 99, 1, 'Title', NULL, 'open')")
+
+
+def test_a_pull_request_may_have_no_body(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+
+    conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open')")
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+def test_a_pull_request_accepts_each_state(conn: psycopg.Connection, state: str) -> None:
+    add_repository(conn)
+
+    conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', 'Text', %s)", (state,))
+
+
+def test_a_pull_request_rejects_another_state(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'merged')")
+
+
+def test_the_number_of_a_pull_request_is_unique_in_its_repository(
+    conn: psycopg.Connection,
+) -> None:
+    add_repository(conn)
+    conn.execute("INSERT INTO repositories VALUES (11, 1, 'other', NULL, 'private')")
+    conn.execute("INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open')")
+
+    conn.execute("INSERT INTO pull_requests VALUES (101, 11, 1, 'Same number', NULL, 'open')")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute("INSERT INTO pull_requests VALUES (102, 10, 1, 'Again', NULL, 'open')")
+
+
+def test_an_owner_with_repositories_cannot_be_deleted(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("DELETE FROM repository_owners WHERE id = 1")
