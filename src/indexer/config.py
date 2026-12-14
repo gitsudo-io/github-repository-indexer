@@ -1,0 +1,31 @@
+"""Application settings, read from the environment."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LogLevel = Literal["critical", "error", "warning", "info", "debug", "trace"]
+
+
+class Settings(BaseSettings):
+    """Settings for the indexer.
+
+    Each field can be set with an environment variable that has the `INDEXER_` prefix,
+    for example `INDEXER_PORT=8080`. In development, `.envrc` sets them (see `direnv`).
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="INDEXER_",
+        extra="ignore",
+    )
+
+    host: str = "127.0.0.1"
+    port: int = 8080
+    log_level: LogLevel = "info"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the settings, read once per process."""
+    return Settings()

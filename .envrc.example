@@ -1,0 +1,14 @@
+# Copy to .envrc and change as needed. .envrc is git-ignored.
+# Then run `direnv allow`. See docs/development.md.
+
+# Activate the uv venv of this project.
+# If the venv is not there, make it with uv sync.
+if [[ ! -d .venv ]]; then
+  uv sync
+fi
+source .venv/bin/activate
+
+# Every setting has the INDEXER_ prefix. See src/indexer/config.py.
+export INDEXER_HOST=127.0.0.1
+export INDEXER_PORT=8080
+export INDEXER_LOG_LEVEL=info

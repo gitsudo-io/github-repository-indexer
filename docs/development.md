@@ -1,0 +1,341 @@
+# Development
+
+This document tells how to set up the tools that you need to work on the GitHub repository indexer. It assumes Linux or macOS and a standard shell (`bash` or `zsh`).
+
+The project is at an early stage. Each pull request that adds or changes a tool, a command, a setting or a service also updates this document. Later sections (the service dependencies, the tunnel and the GitHub webhook) come with the pull requests that add them. See the build plan for the order.
+
+## 1. Tools
+
+| Tool | Version | Used for | Installed by |
+| :---- | :---- | :---- | :---- |
+| [`uv`](https://docs.astral.sh/uv/) | Latest | Python versions, virtual environment, dependencies | You (see 1.1) |
+| Python | 3.14 or later | Application | `uv` (see 1.2) |
+| [`ruff`](https://docs.astral.sh/ruff/) | Latest | Python lint and format | `uv sync` (development dependency, see 1.3) |
+| [`ty`](https://docs.astral.sh/ty/) | Latest | Python type check | `uv sync` (development dependency, see 1.3) |
+| [Podman](https://podman.io/) and a compose provider | Latest | Runs the service dependencies (Postgres, Qdrant) from `docker-compose.yml` | You (see 1.4) |
+| [`direnv`](https://direnv.net/) | Latest | Activates the virtual environment and sets the `INDEXER_` settings when you enter the project folder | You (see 1.3) |
+| A tunnel tool: [`ngrok`](https://ngrok.com/), [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), or [VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) | Latest | Lets GitHub send webhooks to the application on your computer | You (see 1.5). You need only one. `ngrok` is the default |
+
+The examples use Homebrew on macOS. On Linux, use the installer script or your package manager.
+
+### 1.1 Install `uv`
+
+macOS:
+
+```sh
+brew install uv
+```
+
+Linux or macOS, without Homebrew:
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Make sure that it works:
+
+```sh
+uv --version
+```
+
+### 1.2 Install Python
+
+The project requires Python 3.14 or later. The file `.python-version` sets the version. `uv` reads this file and downloads Python if it is not installed. You do not have to install Python yourself.
+
+To install Python 3.14 before you need it:
+
+```sh
+uv python install 3.14
+```
+
+Make sure that it works:
+
+```sh
+uv run python --version   # Python 3.14.x
+```
+
+### 1.3 Install the Python dependencies, `ruff` and `ty`
+
+Run this command in the root folder of the project:
+
+```sh
+uv sync
+```
+
+This command:
+
+- Makes the virtual environment in `.venv/` (if it does not exist).
+- Installs the application dependencies from `uv.lock`.
+- Installs the development dependencies (`ruff`, `ty`, `pytest`, `httpx2`).
+
+`ruff` and `ty` are project development dependencies. Thus all developers use the same versions. To add a new development dependency, use `uv add --dev <package>`.
+
+Make sure that they work:
+
+```sh
+uv run ruff --version
+uv run ty --version
+```
+
+If you also want `ruff` or `ty` outside this project (for example, for your editor), install them as global tools:
+
+```sh
+uv tool install ruff
+uv tool install ty
+```
+
+#### Set up `direnv`
+
+`direnv` loads the file `.envrc` when you enter the project folder. Our `.envrc` activates the virtual environment (`.venv/`) and sets the `INDEXER_` settings (see section 3). With `direnv`, you can leave out `uv run` in the commands below. The commands show `uv run`, which also works without `direnv`.
+
+macOS:
+
+```sh
+brew install direnv
+```
+
+Linux: install `direnv` with your package manager (for example `sudo apt install direnv`).
+
+Add the shell hook to `~/.zshrc` (or `~/.bashrc` for `bash`), then start a new shell:
+
+```sh
+eval "$(direnv hook zsh)"    # for bash: eval "$(direnv hook bash)"
+```
+
+In the project folder, make your own `.envrc` from the example, and allow it:
+
+```sh
+cp .envrc.example .envrc
+direnv allow
+```
+
+`direnv` stores its cache in `.direnv/`. Both `.envrc` and `.direnv/` are git-ignored. Run `direnv allow` again after you change `.envrc`.
+
+### 1.4 Install Podman
+
+The service dependencies (Postgres and Qdrant) run in containers. `docker-compose.yml` describes them. We use Podman locally. The file also works with Docker.
+
+macOS:
+
+```sh
+brew install podman podman-compose
+podman machine init     # one time only
+podman machine start    # after each restart of your computer
+```
+
+Linux: install `podman` and `podman-compose` with your package manager (for example `sudo apt install podman podman-compose`). Linux does not need `podman machine`.
+
+`podman compose` runs an external compose provider (`podman-compose` or `docker-compose`), so you need one of them.
+
+Make sure that it works:
+
+```sh
+podman --version
+podman compose version
+podman run --rm docker.io/library/hello-world
+```
+
+### 1.5 Install a tunnel tool
+
+GitHub sends webhooks to a public HTTPS URL. A tunnel gives the application on your computer such a URL. Install one of these tools. The project uses `ngrok` by default, and the commands that come later use it. The other tools also work, but you start them yourself.
+
+Some tunnels get a new URL each time that they start. Then you must update the URL of the GitHub webhook. A script for this comes with the webhook setup.
+
+#### `ngrok`
+
+macOS:
+
+```sh
+brew install ngrok
+```
+
+Linux: see the [ngrok download page](https://ngrok.com/download/linux).
+
+Sign up at <https://ngrok.com>, then add your auth token one time:
+
+```sh
+ngrok config add-authtoken <token>
+```
+
+A free ngrok account has one static domain. With it, the URL stays the same after a restart, so you do not have to update the webhook.
+
+Make sure that it works:
+
+```sh
+ngrok version
+```
+
+#### `cloudflared`
+
+macOS:
+
+```sh
+brew install cloudflared
+```
+
+Linux: see the [`cloudflared` downloads](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
+
+A quick tunnel (`cloudflared tunnel --url http://localhost:8080`) needs no account, but it gets a new URL each time. A named tunnel keeps its URL, but it needs a domain in your Cloudflare account.
+
+Make sure that it works:
+
+```sh
+cloudflared --version
+```
+
+#### VS Code port forwarding
+
+VS Code can forward a port through a Microsoft dev tunnel. You need to sign in to VS Code with a GitHub or Microsoft account. There is nothing to install.
+
+1. Open the **Ports** view (in the panel next to **Terminal**).
+2. Click **Forward a Port**, and enter the port of the application (8080).
+3. Right-click the port, then **Port Visibility** > **Public**. GitHub cannot reach a private port.
+
+The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. The URL usually stays the same after a restart, but this is not guaranteed.
+
+## 2. Project layout
+
+| Path | Contents |
+| :---- | :---- |
+| `pyproject.toml` | Project metadata, dependencies, and the `ruff`, `ty` and `pytest` settings |
+| `uv.lock` | Exact versions of all dependencies. Commit it with each dependency change |
+| `.python-version` | The Python version that `uv` uses (3.14) |
+| `src/indexer/` | The application package (`indexer`) |
+| `src/indexer/app.py` | The FastAPI application (`create_app()` and `app`) |
+| `src/indexer/config.py` | Settings (`pydantic-settings`) |
+| `src/indexer/health.py` | `/healthz` and `/readyz` |
+| `src/indexer/webhooks.py` | `POST /webhooks/github` |
+| `tests/` | Tests (`pytest`) |
+| `.envrc.example` | Example `direnv` file. Copy it to `.envrc` |
+| `.github/workflows/ci.yml` | CI: lint, format check, type check, tests |
+
+To add an application dependency, use `uv add <package>`. To add a development dependency, use `uv add --dev <package>`. Both commands update `pyproject.toml` and `uv.lock`.
+
+## 3. Settings
+
+The application reads its settings from environment variables with the `INDEXER_` prefix. In development, `direnv` sets them from `.envrc` (see 1.3). Edit `.envrc`, then run `direnv allow`. If you do not use `direnv`, export the variables yourself.
+
+| Variable | Default | Meaning |
+| :---- | :---- | :---- |
+| `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
+| `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
+| `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
+
+## 4. Run the application
+
+For development, with automatic reload when a file changes:
+
+```sh
+uv run uvicorn indexer.app:app --reload --port 8080
+```
+
+This command does not read `INDEXER_HOST` or `INDEXER_PORT`, so give the port on the command line. The default port is 8080. The tunnel forwards to this port.
+
+Without reload, with the host, port and log level from the settings:
+
+```sh
+uv run indexer
+```
+
+Make sure that it works:
+
+```sh
+curl http://127.0.0.1:8080/healthz   # {"status":"ok"}
+curl http://127.0.0.1:8080/readyz    # {"status":"ready","checks":{}}
+```
+
+- `/healthz` (liveness) returns 200 while the process serves requests.
+- `/readyz` (readiness) runs a check for each service dependency, and returns 503 if one fails. There are no checks yet. The Postgres check comes with the service dependencies.
+
+The interactive API documentation is at <http://127.0.0.1:8080/docs>.
+
+## 5. Lint, format, type check and test
+
+CI runs these four commands on each pull request and on each push to `main`. Run them before you push:
+
+```sh
+uv run ruff check           # lint
+uv run ruff format --check  # format check
+uv run ty check             # type check
+uv run pytest               # tests
+```
+
+To fix lint findings and format the code:
+
+```sh
+uv run ruff check --fix
+uv run ruff format
+```
+
+## 6. Test the webhook
+
+`POST /webhooks/github` receives GitHub webhooks. For now it only prints each delivery (the headers, then the body) to the terminal where the application runs, and returns 202. Signature checks and storage come later.
+
+1. Start the application on port 8080 (see section 4).
+2. Start the tunnel (see 6.1).
+3. In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**. Set **Payload URL** to `https://<tunnel host>/webhooks/github` and **Content type** to `application/json`.
+4. GitHub sends a `ping` event at once. It shows in the application's terminal. To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page.
+
+To test without GitHub:
+
+```sh
+curl -X POST http://127.0.0.1:8080/webhooks/github \
+  -H 'Content-Type: application/json' -H 'X-GitHub-Event: ping' \
+  -d '{"zen": "hello"}'
+```
+
+### 6.1 Start the tunnel
+
+Add your auth token one time. Get it from <https://dashboard.ngrok.com/get-started/your-authtoken>:
+
+```sh
+ngrok config add-authtoken <token>
+```
+
+Start the tunnel to the application on port 8080. Use your free static domain from <https://dashboard.ngrok.com/domains>. A free account cannot choose a custom name:
+
+```sh
+ngrok http 8080 --url https://<static-domain>.ngrok-free.app
+```
+
+The payload URL of the webhook is then `https://<static-domain>.ngrok-free.app/webhooks/github`. Create the webhook in the GitHub settings page (see above), with content type `application/json`.
+
+To see the requests that reach the tunnel, use the ngrok web interface at <http://localhost:4040>, or:
+
+```sh
+curl -s localhost:4040/api/requests/http
+```
+
+| ngrok error | Meaning |
+| :---- | :---- |
+| `ERR_NGROK_4018` | No auth token. Run `ngrok config add-authtoken` |
+| `ERR_NGROK_105` | The auth token is not valid. Copy it again from the dashboard |
+| `ERR_NGROK_313` | A custom domain needs a paid plan. Use your static `ngrok-free.app` domain |
+
+### 6.2 Check the webhook with `gh api`
+
+These commands use the [GitHub CLI](https://cli.github.com/) (`brew install gh`, then `gh auth login`). Set the repository and the webhook ID first:
+
+```sh
+REPO=gitsudo-io/github-repository-indexer
+
+# List the repository's webhooks (ID, URL, events, active)
+gh api "repos/$REPO/hooks" --jq '.[] | {id, url: .config.url, events, active}'
+
+HOOK_ID=<id from the list>
+
+# Show one webhook, with its last response from the application
+gh api "repos/$REPO/hooks/$HOOK_ID" --jq '{url: .config.url, events, active, last_response}'
+
+# Send a new ping event
+gh api -X POST "repos/$REPO/hooks/$HOOK_ID/pings"
+
+# List recent deliveries (ID, event, status code)
+gh api "repos/$REPO/hooks/$HOOK_ID/deliveries" --jq '.[] | {id, event, action, status_code, delivered_at}'
+
+# Show one delivery, with its request and the application's response
+gh api "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>"
+
+# Send a delivery again
+gh api -X POST "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>/attempts"
+```
