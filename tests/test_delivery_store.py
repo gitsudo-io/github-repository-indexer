@@ -121,7 +121,7 @@ def test_filesystem_saves_the_headers_and_the_json_body(tmp_path: Path) -> None:
 
     locations = asyncio.run(store.save(make_delivery()))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert locations == [str(folder / str(MS)), str(folder / f"{MS}.json")]
     assert (folder / str(MS)).read_text() == HEADERS_TEXT
     assert json.loads((folder / f"{MS}.json").read_text()) == json.loads(BODY)
@@ -132,7 +132,7 @@ def test_filesystem_saves_a_body_that_is_not_json_in_one_file(tmp_path: Path) ->
 
     locations = asyncio.run(store.save(make_delivery(b"payload=%7B%7D")))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert locations == [str(folder / str(MS))]
     assert (folder / str(MS)).read_text() == f"{HEADERS_TEXT}\npayload=%7B%7D\n"
     assert not (folder / f"{MS}.json").exists()
@@ -144,7 +144,7 @@ def test_filesystem_keeps_a_redelivery_as_a_new_entry(tmp_path: Path) -> None:
     asyncio.run(store.save(make_delivery()))
     asyncio.run(store.save(make_delivery(b'{"zen": "Another."}')))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert sorted(path.name for path in folder.iterdir()) == [
         str(MS),
         f"{MS}.json",
@@ -161,7 +161,7 @@ def test_filesystem_uses_the_next_millisecond_when_the_name_is_taken(tmp_path: P
     first = asyncio.run(store.save(make_delivery(delivery_id="a")))
     second = asyncio.run(store.save(make_delivery(delivery_id="b")))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert first == [str(folder / str(MS)), str(folder / f"{MS}.json")]
     assert second == [str(folder / str(MS + 1)), str(folder / f"{MS + 1}.json")]
     assert "x-github-delivery: a" in (folder / str(MS)).read_text()
@@ -208,8 +208,8 @@ def test_delivery_action_comes_from_the_payload(body: bytes, action: str | None)
         ("pull_request", b"payload=%7B%7D", "pull_requests"),
         ("push", b'{"ref": "refs/heads/main", "commits": []}', "push"),
         ("push", b'{"action": "opened"}', "push"),  # only a pull request uses its action
-        ("ping", BODY, ""),
-        ("issues", b'{"action": "opened"}', ""),  # not classified: stays in deliveries/
+        ("ping", BODY, "other"),
+        ("issues", b'{"action": "opened"}', "other"),  # not classified
     ],
 )
 def test_filesystem_puts_each_delivery_in_the_folder_of_its_kind(

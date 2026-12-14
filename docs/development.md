@@ -412,7 +412,7 @@ The application then saves the delivery in the folder `tmp/<target id>/deliverie
 | :---- | :---- |
 | `pull_request` | `deliveries/pull_requests/<action>/`, where `<action>` is the `"action"` of the payload: `opened`, `synchronize`, `closed`, ... Without a usable action (it is missing, or not a safe name), `deliveries/pull_requests/` |
 | `push` | `deliveries/push/` |
-| any other (`ping`, `create`, `issues`, ...) | `deliveries/` |
+| any other (`ping`, `create`, `issues`, ...) | `deliveries/other/` |
 
 `<ms>` is the time of the save, in milliseconds since the Unix epoch. The delivery ID is in the headers file. It saves two files in that folder:
 

@@ -21,7 +21,7 @@ GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ─�
                                            DeliveryStoreFileSystemAdapter
                                                            │
                                                            ▼
-                                          tmp/{target id}/deliveries/[kind/]{ms}[.json]
+                                          tmp/{target id}/deliveries/{kind}/[{action}/]{ms}[.json]
 ```
 
 | Part | Kind | Where |
@@ -120,7 +120,7 @@ has a name that is not safe for a folder):
 | :---- | :---- |
 | `pull_request` | `deliveries/pull_requests/{action}/`, or `deliveries/pull_requests/` without a usable action |
 | `push` | `deliveries/push/` (a push has no `action`) |
-| any other | `deliveries/` |
+| any other | `deliveries/other/` |
 
 This is a first, simple classification. The Postgres adapter does not use it yet.
 
