@@ -23,7 +23,7 @@ import psycopg
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "db" / "migrations"
 FILE_NAME = re.compile(r"^\d{4}-[a-z0-9]+(-[a-z0-9]+)*\.sql$")
 
-CREATE_TABLE = """
+CREATE_MIGRATIONS_TABLE_SQL = """
 CREATE TABLE migrations (
     filename   text PRIMARY KEY,
     file_mtime timestamptz NOT NULL,
@@ -87,7 +87,7 @@ def check_table(conn: psycopg.Connection) -> None:
         """
     ).fetchall()
     if not rows:
-        conn.execute(CREATE_TABLE)
+        conn.execute(CREATE_MIGRATIONS_TABLE_SQL)
         print("created table migrations")
         return
     found = {name: (data_type, length) for name, data_type, length in rows}
