@@ -219,7 +219,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | :---- | :---- | :---- |
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
-| `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Without it, `POST /webhooks/github` answers 503. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
+| `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
 | `INDEXER_TMP_DIR` | `tmp` | Folder where the application saves the webhook deliveries (see section 7) |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
@@ -275,7 +275,7 @@ GitHub sends an event (for example a new issue) to the application as a webhook.
 
 ### 6.1 Choose the secret
 
-The secret is the setting `INDEXER_GITHUB_WEBHOOK_SECRET` (see section 3). Without it, `POST /webhooks/github` answers 503 and accepts nothing.
+The secret is the setting `INDEXER_GITHUB_WEBHOOK_SECRET` (see section 3). The service does not start without it, and it does not start if the secret is empty. This stops anyone from signing a delivery with an empty key.
 
 1. Make a long random secret:
 
@@ -332,7 +332,7 @@ In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**, a
 | **Which events** | **Let me select individual events**. Select **Issues**, **Issue comments**, **Pull requests**, **Pull request review comments** and **Repositories** |
 | **Active** | On |
 
-Click **Add webhook**. GitHub sends a `ping` event at once. Make sure that the delivery has a 202 response: open the webhook, then **Recent Deliveries**. The application saves the delivery in `tmp/` (see section 7). If the response is 401, the secret on GitHub is not the same as `GITHUB_WEBHOOK_SECRET`. If the response is 503, the application has no secret. If GitHub cannot connect, check the tunnel (see 6.2).
+Click **Add webhook**. GitHub sends a `ping` event at once. Make sure that the delivery has a 202 response: open the webhook, then **Recent Deliveries**. The application saves the delivery in `tmp/` (see section 7). If the response is 401, the secret on GitHub is not the same as `GITHUB_WEBHOOK_SECRET`. If the application does not start, it has no secret (see 6.1). If GitHub cannot connect, check the tunnel (see 6.2).
 
 You can also create the webhook with the [GitHub CLI](https://cli.github.com/). The command reads the secret from `GITHUB_WEBHOOK_SECRET`, so the secret does not show in your shell history:
 
@@ -364,7 +364,7 @@ If the body is not JSON, the application saves one file only. `<delivery id>` th
 | 202 | The signature is valid. A `ping` event gets `{"status":"pong"}` |
 | 401 | The signature is missing or wrong |
 | 400 | The signature is valid, but the body is not a JSON object (a body that is not JSON is still saved, see above), or a header (`X-GitHub-Delivery` or `X-GitHub-Hook-Installation-Target-ID`) is missing or has characters other than letters, digits, `_` and `-` |
-| 503 | `INDEXER_GITHUB_WEBHOOK_SECRET` is not set |
+| 503 | `INDEXER_GITHUB_WEBHOOK_SECRET` is not set (the service does not start in this case, so this is a second safety check) |
 
 To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page on GitHub.
 
