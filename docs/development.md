@@ -206,13 +206,14 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `scripts/migrate-db.py` | Applies the SQL files of `db/migrations/`. See section 9 |
-| `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.1 |
-| `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10 |
+| `src/indexer/services/` | The use cases: `DeliveryProjector` (updates the data model tables when a delivery arrives) |
+| `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
+| `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
 | `src/indexer/domain/` | Types of the core with no framework: `Delivery` (the headers and the body; a later change adds a subclass for each event type), `Organization`, `Repository`, `PullRequestSnapshot` (what a `pull_request` event says about a pull request) |
-| `src/indexer/ports/` | The ports, as `typing.Protocol`: `DeliveryStore` |
+| `src/indexer/ports/` | The ports, as `typing.Protocol`: `DeliveryStore`, `PullRequestProjection` |
 | `src/indexer/adapters/outbound/` | The adapters of the ports: `DeliveryStorePostgresAdapter` (rows in `webhook_events`), `DeliveryStoreFileSystemAdapter` (files in `tmp/`, optional), `DeliveryStoreWithCopiesAdapter` (saves to one store and then to copies), `PostgresReadinessCheck` |
 | `tests/fakes.py` | Fakes of the ports, for tests: `InMemoryDeliveryStore` |
 | `tests/` | Tests (`pytest`) |
@@ -543,7 +544,14 @@ An error in a file prints the file name and the Postgres message, detail and pos
 
 `tests/test_migrate_db.py` runs the script against the compose Postgres. Each test makes a new database and drops it at the end. The tests are skipped when Postgres is not running.
 
-## 10. Rebuild a table from the events
+## 10. Tables from the events
+
+The tables `pull_requests`, `repositories` and `repository_owners` are projections of `webhook_events`. Two things write them with the same rules:
+
+- **The live projector.** When a `pull_request` delivery arrives, the service saves it and then updates the three tables in one transaction. The log has one line for the result, for example `Delivery <id>: projection applied`. The result is `applied`, `stale` (the table has a newer version of the pull request, so nothing changed), `ignored` (not a `pull_request` event) or `invalid` (a payload that the projector cannot read). A projection that fails with an error never fails the webhook: GitHub still gets 202, and the log has the error and the advice to run the rebuild. Events can arrive in any order: each row changes only if the event is not older than the row (`updated_at`).
+- **The rebuild script** (section 10.1), which empties a table and replays all the events.
+
+### 10.1 Rebuild a table from the events
 
 `webhook_events` is the source of truth. A table such as `pull_requests` is a projection of it: the script `scripts/rebuild-tables.py` can empty it and fill it again from the events at any time.
 
@@ -562,12 +570,12 @@ How the replay works:
 
 The script prints a summary, for example `rebuilt pull_requests: deleted 3, read 10 events, applied 10, older 0, invalid 0`. Here "older" is the number of events that were not applied because the row was newer. Exit codes: 0 for success, 1 for an error, 2 when the arguments or `INDEXER_DATABASE_URL` are not valid.
 
-**Keep the events.** If you recreate the database (for example with `--reset`, see 9.2), you lose `webhook_events`, and then nothing can rebuild the tables. GitHub keeps the deliveries of a webhook for only about three days. The files in `tmp/` are not a full copy. The service only misses an event if it is not running when GitHub sends it. A missed event leaves a table wrong, for example a pull request that stays `open` after it was merged. You can send a delivery again from GitHub (see 7.2), and then run the rebuild. If you have the files of the file store (see 7.2), you can load them into the table again (see 10.1).
+**Keep the events.** If you recreate the database (for example with `--reset`, see 9.2), you lose `webhook_events`, and then nothing can rebuild the tables. GitHub keeps the deliveries of a webhook for only about three days. The files in `tmp/` are not a full copy. The service only misses an event if it is not running when GitHub sends it. A missed event leaves a table wrong, for example a pull request that stays `open` after it was merged. You can send a delivery again from GitHub (see 7.2), and then run the rebuild. If you have the files of the file store (see 7.2), you can load them into the table again (see 10.2).
 
 
 The tests are in `tests/test_rebuild_tables.py`. They skip when Postgres is not running.
 
-### 10.1 Load the delivery files into `webhook_events`
+### 10.2 Load the delivery files into `webhook_events`
 
 If `INDEXER_SAVE_DELIVERY_FILES=true` was on, the file store has a copy of each delivery in `tmp/<repository id>/deliveries/`. The script `scripts/local-redelivery.py` reads those files and inserts the deliveries directly into `webhook_events`. It sends nothing to the service and nothing to GitHub.
 

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from indexer.domain.delivery import Delivery, InvalidDeliveryError
 from indexer.ports.delivery_store import DeliveryStore
+from indexer.services.delivery_projector import DeliveryProjector
 
 logger = logging.getLogger("indexer.webhooks")
 
@@ -40,6 +41,27 @@ def signature_is_valid(secret: bytes, body: bytes, signature: str | None) -> boo
     if signature is None:
         return False
     return hmac.compare_digest(sign(secret, body), signature)
+
+
+async def project(request: Request, delivery: Delivery) -> None:
+    """Update the tables of the data model. The delivery is saved already, so never fail.
+
+    If the projection fails, GitHub gets 202 all the same, because a new try would not help and
+    the event is safe. The error is in the log, and `scripts/rebuild-tables.py` repairs the table.
+    """
+    projector: DeliveryProjector | None = request.app.state.projector
+    if projector is None:
+        return
+    try:
+        outcome = await projector.project(delivery)
+    except Exception:
+        logger.exception(
+            "Delivery %s: the projection failed. The delivery is saved. "
+            "Run scripts/rebuild-tables.py to repair the table.",
+            delivery.delivery_id,
+        )
+        return
+    logger.info("Delivery %s: projection %s", delivery.delivery_id, outcome)
 
 
 @router.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)
@@ -97,6 +119,7 @@ async def github_webhook(
         repo,
         ", ".join(locations),
     )
+    await project(request, delivery)
     if x_github_event == "ping":
         return Received(status="pong")
     return Received()

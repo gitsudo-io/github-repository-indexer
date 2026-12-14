@@ -17,11 +17,15 @@ from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
     DeliveryStoreWithCopiesAdapter,
 )
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
+from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
+    PullRequestProjectionPostgresAdapter,
+)
 from indexer.config import Settings, get_settings
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
 from indexer.logs import configure_logging
 from indexer.ports.delivery_store import DeliveryStore
+from indexer.services.delivery_projector import DeliveryProjector
 from indexer.webhooks import router as webhooks_router
 
 
@@ -49,6 +53,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     pool: AsyncConnectionPool | None = app.state.database_pool
     if app.state.delivery_store is None:
         app.state.delivery_store = make_delivery_store(app.state.settings, pool)
+    if app.state.projector is None and pool is not None:
+        app.state.projector = DeliveryProjector(PullRequestProjectionPostgresAdapter(pool))
     if pool is not None:
         # Do not wait for Postgres: the service starts and `/readyz` shows the state.
         await pool.open()
@@ -96,12 +102,16 @@ def create_app(
     settings: Settings | None = None,
     readiness_checks: dict[str, ReadinessCheck] | None = None,
     delivery_store: DeliveryStore | None = None,
+    projector: DeliveryProjector | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
     `delivery_store` is the adapter of the `DeliveryStore` port. The default is Postgres, and
     the service does not start without `INDEXER_DATABASE_URL`. With
     `INDEXER_SAVE_DELIVERY_FILES=true`, it also saves the files in `INDEXER_TMP_DIR`.
+
+    `projector` updates the tables of the data model when a delivery arrives. The default uses
+    Postgres (it needs the pool, so there is none without `INDEXER_DATABASE_URL`).
 
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
@@ -111,6 +121,7 @@ def create_app(
     configure_logging(app.state.settings.log_level)
     app.state.database_pool = make_database_pool(app.state.settings)
     app.state.delivery_store = delivery_store  # None: `lifespan` makes the default store
+    app.state.projector = projector  # None: `lifespan` makes the default projector
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(

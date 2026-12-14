@@ -7,7 +7,7 @@ The file store (`INDEXER_SAVE_DELIVERY_FILES=true`) saves each delivery in
 those files, puts the deliveries in the order of the time when they were saved (the number in
 the file name, in milliseconds), and inserts them directly into the database. It does not send
 anything to the service. Use it to fill `webhook_events` again, for example after
-`scripts/migrate-db.py --reset`. See docs/development.md, section 10.1.
+`scripts/migrate-db.py --reset`. See docs/development.md, section 10.2.
 
 It reads the database URL from INDEXER_DATABASE_URL. The insert is idempotent: a delivery that
 is already in the table (same `X-GitHub-Delivery`) stays as it is, so you can run the script
