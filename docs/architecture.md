@@ -1,0 +1,140 @@
+# Architecture
+
+This page describes the code as it is now. The plan for later stages is in the build plan.
+The service has one job today: it receives GitHub webhooks, checks them, and saves them.
+
+The code follows the hexagonal architecture (ports and adapters). The core does not know about
+FastAPI, files or databases. It talks to the outside through ports, which are
+`typing.Protocol` classes. An adapter is a class that implements a port.
+
+## Overview
+
+```
+GitHub ──POST──▶ ngrok tunnel (development) ──▶ webhooks.py ──▶ DeliveryStore (port)
+                                                 inbound           │
+                                                 adapter           ▼
+                                                           DeliveryStoreFileSystemAdapter
+                                                                   │
+                                                                   ▼
+                                                  tmp/{target id}/deliveries/{ms}[.json]
+```
+
+| Part | Kind | Where |
+| :---- | :---- | :---- |
+| `webhooks.py` | Inbound adapter (HTTP) | `src/indexer/webhooks.py` |
+| `Delivery`, `Organization`, `Repository` | Domain model | `src/indexer/domain/` |
+| `DeliveryStore` | Port (outbound) | `src/indexer/ports/delivery_store.py` |
+| `DeliveryStoreFileSystemAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/delivery_store_filesystem_adapter.py` |
+| `create_app` | Composition root | `src/indexer/app.py` |
+
+Dependencies point inwards. The domain imports nothing from the other parts. A port imports
+the domain only. An adapter imports the domain, and it may import its port. Only `create_app`
+names an adapter class.
+
+## The webhook listener
+
+`POST /webhooks/github` is an inbound adapter. It turns an HTTP request into a call on the
+core, and it turns the result into an HTTP response. For each request it does these steps, in
+this order:
+
+1. Read the raw body.
+2. If `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty, answer **503**. This cannot
+   happen in normal use: the service does not start without the secret (see "Composition root").
+3. Check `X-Hub-Signature-256`. It must be the HMAC-SHA256 of the raw body, with the secret as
+   the key. The check uses a constant-time compare. If the signature is missing or wrong,
+   answer **401**. The service saves nothing for such a request.
+4. Build a `Delivery` from the headers and the body. If an ID header is missing or not safe,
+   answer **400**.
+5. Call `DeliveryStore.save`.
+6. Parse the body as JSON. If it is not a JSON object, answer **400**. The delivery is already
+   saved at this point.
+7. Write one line to the log: the event, the action, the delivery ID, the repository and where
+   the delivery is saved. The log has no payload.
+8. Answer **202**. A `ping` event gets `{"status": "pong"}`.
+
+The listener never writes to a file. It only calls the port.
+
+## The domain model
+
+The domain types are frozen dataclasses. They do no I/O.
+
+| Type | Meaning |
+| :---- | :---- |
+| `Delivery` | One verified webhook delivery. It has the `headers` and the `body` (bytes), as received. |
+| `Organization` | The owner of repositories: `id` (the permanent GitHub ID) and `login` (the current name). A user account that owns a repository is also an `Organization`. |
+| `Repository` | `id` (the permanent GitHub ID), `owner` (an `Organization`) and `name`. `full_name` is `{owner.login}/{name}`. |
+
+`Delivery`:
+
+- The names of the headers are in lower case, and the mapping is read-only.
+- `delivery_id` is `X-GitHub-Delivery`. `target_id` is `X-GitHub-Hook-Installation-Target-ID`
+  (for a repository webhook, the repository ID). `event` is `X-GitHub-Event`.
+- A `Delivery` checks its two IDs when it is created. An ID must match `[A-Za-z0-9_-]{1,100}`,
+  or the constructor raises `InvalidDeliveryError`. The IDs become folder and file names, and
+  anyone who can sign a body controls them. This rule means that an adapter can never receive a
+  value such as `../x`.
+- `Delivery` is a base class. A later change can add a subclass for each event type (for
+  example for `issues`) that reads its own fields from the body.
+
+`Organization` and `Repository` are placeholders today. Nothing uses them yet. `id` is the key
+for both, because a name can change when an account or a repository is renamed or moved.
+
+## The delivery store
+
+`DeliveryStore` is the port. It has one method:
+
+```python
+class DeliveryStore(Protocol):
+    async def save(self, delivery: Delivery) -> list[str]: ...
+```
+
+- `save` returns where the delivery is now. The listener puts it in the log.
+- Each `save` keeps the delivery. GitHub sends a redelivery with the same `X-GitHub-Delivery`
+  ID. A second `save` of it adds another entry. It does not replace the first one.
+- An adapter matches the port by its shape. It does not inherit from it.
+
+`DeliveryStoreFileSystemAdapter(root)` is the only adapter today. It saves a delivery to
+`{root}/{target id}/deliveries/`. `{ms}` is the time of the save, in milliseconds since the
+Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
+with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore
+gets its own files:
+
+| Body | Files |
+| :---- | :---- |
+| JSON | `{ms}` has the headers, one `name: value` line each. `{ms}.json` has the body, pretty printed. |
+| Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
+
+`root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
+git-ignored. The file adapter is for development. A Postgres adapter for the same port is
+planned for stage 2.
+
+## Composition root
+
+`create_app(settings, readiness_checks, delivery_store)` in `app.py` builds the application. It
+is the one place that picks the adapters. If you do not give it a `delivery_store`, it makes a
+`DeliveryStoreFileSystemAdapter` for `settings.tmp_dir`. The listener reads the store from
+`app.state.delivery_store`, so it does not know which adapter it uses.
+
+The application also has a start-up check. A `lifespan` hook calls `require_webhook_secret`, and
+it raises `MissingWebhookSecretError` if `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty.
+The server then stops with "Application startup failed". An empty secret is the same as no
+secret, because an empty key lets anyone sign a delivery.
+
+## Tests
+
+| Test | What it checks |
+| :---- | :---- |
+| `tests/test_webhooks.py` | The listener: signatures, status codes, the files that it makes through the real adapter, and one test with a fake store |
+| `tests/test_delivery_store.py` | The contract of the `DeliveryStore` port. The same tests run against `InMemoryDeliveryStore` and the file adapter. It also tests the file layout. |
+| `tests/test_domain.py` | The domain types |
+| `tests/fakes.py` | `InMemoryDeliveryStore`, a fake of the port for tests |
+
+To add an adapter for a port, add it to the fixture in `tests/test_delivery_store.py`. It then
+runs the same contract tests.
+
+## What is not here yet
+
+- No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
+  case is planned.
+- No check that the domain does not import a framework (the plan names import-linter).
+- No database, no job queue and no search. They come in the next stages.
