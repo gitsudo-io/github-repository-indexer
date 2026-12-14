@@ -219,6 +219,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | :---- | :---- | :---- |
 | `INDEXER_HOST` | `127.0.0.1` | Address that `uv run indexer` listens on |
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
+| `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Without it, `POST /webhooks/github` answers 503. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 
 ## 4. Run the application
@@ -269,20 +270,33 @@ uv run ruff format
 
 ## 6. Test the webhook
 
-`POST /webhooks/github` receives GitHub webhooks. For now it only prints each delivery (the headers, then the body) to the terminal where the application runs, and returns 202. Signature checks and storage come later.
+`POST /webhooks/github` receives GitHub webhooks. It checks the `X-Hub-Signature-256` header: the HMAC-SHA256 of the raw body, with the webhook secret as key. It compares the two values in constant time. It logs the whole request (the request line, the headers and the body) before it checks the signature, so rejected deliveries show too. Then it logs the event type, the action, the delivery ID and the repository, and returns 202. Storage comes later.
+
+| Response | Meaning |
+| :---- | :---- |
+| 202 | The signature is valid. A `ping` event gets `{"status":"pong"}` |
+| 401 | The signature is missing or wrong |
+| 400 | The signature is valid, but the body is not a JSON object |
+| 503 | `INDEXER_GITHUB_WEBHOOK_SECRET` is not set |
+
+Choose a long random secret, for example with `openssl rand -hex 32`. Put the same value in the webhook on GitHub (the **Secret** field) and in `GITHUB_WEBHOOK_SECRET` in your environment. Then run `direnv allow` again, and restart the application.
 
 1. Start the application on port 8080 (see section 4).
 2. Start the tunnel (see 6.1).
-3. In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**. Set **Payload URL** to `https://<tunnel host>/webhooks/github` and **Content type** to `application/json`.
-4. GitHub sends a `ping` event at once. It shows in the application's terminal. To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page.
+3. In the GitHub repository, go to **Settings** > **Webhooks** > **Add webhook**. Set **Payload URL** to `https://<tunnel host>/webhooks/github`, **Content type** to `application/json`, and **Secret** to your secret.
+4. GitHub sends a `ping` event at once. The application logs it, and **Recent Deliveries** shows a 202 response. To send a delivery again, use **Recent Deliveries** > **Redeliver** on the webhook's page.
 
-To test without GitHub:
+To test without GitHub, sign the body with your secret:
 
 ```sh
+BODY='{"zen": "hello"}'
+SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | awk '{print $NF}')"
 curl -X POST http://127.0.0.1:8080/webhooks/github \
   -H 'Content-Type: application/json' -H 'X-GitHub-Event: ping' \
-  -d '{"zen": "hello"}'
+  -H "X-Hub-Signature-256: $SIG" -d "$BODY"
 ```
+
+Without the `X-Hub-Signature-256` header, the application answers 401.
 
 ### 6.1 Start the tunnel
 
