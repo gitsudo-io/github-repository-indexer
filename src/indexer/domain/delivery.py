@@ -1,5 +1,6 @@
 """A webhook delivery, as the core sees it."""
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -48,3 +49,19 @@ class Delivery:
     @property
     def event(self) -> str | None:
         return self.headers.get("x-github-event")
+
+    @property
+    def action(self) -> str | None:
+        """The `"action"` of the payload, for example `opened` or `synchronize`.
+
+        It is None when the body is not a JSON object, when it has no `"action"`, or when the
+        value is not a safe name (see `SAFE_ID`): a caller can use it as a folder name.
+        """
+        try:
+            payload = json.loads(self.body)
+        except ValueError:
+            return None
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if isinstance(action, str) and SAFE_ID.fullmatch(action):
+            return action
+        return None

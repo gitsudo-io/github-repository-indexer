@@ -8,6 +8,10 @@ from pathlib import Path
 
 from indexer.domain.delivery import Delivery
 
+# The folder of each event type that we classify. Every other event goes to `OTHER_FOLDER`.
+EVENT_FOLDERS = {"pull_request": "pull_requests", "push": "push"}
+OTHER_FOLDER = "other"
+
 
 def now_ms() -> int:
     """The time now, as milliseconds since the Unix epoch."""
@@ -15,7 +19,15 @@ def now_ms() -> int:
 
 
 class DeliveryStoreFileSystemAdapter:
-    """Saves a delivery to `{root}/{target_id}/deliveries/`.
+    """Saves a delivery to `{root}/{target_id}/deliveries/`, in a folder for its kind.
+
+    The kind comes from the `X-GitHub-Event` header, and for a pull request also from the
+    `"action"` of the payload:
+
+    - `pull_request` goes to `deliveries/pull_requests/{action}/`, for example `.../opened/`.
+      Without a usable action it goes to `deliveries/pull_requests/`.
+    - `push` goes to `deliveries/push/`.
+    - Any other event goes to `deliveries/other/`.
 
     The name of the files is the time of the save, in milliseconds since the Unix epoch
     (`{ms}`). A body that is JSON is split off. `{ms}` then has the headers only (one
@@ -35,8 +47,15 @@ class DeliveryStoreFileSystemAdapter:
         paths = await asyncio.to_thread(self._save, delivery)
         return [str(path) for path in paths]
 
-    def _save(self, delivery: Delivery) -> list[Path]:
+    def _folder(self, delivery: Delivery) -> Path:
         folder = self._root / delivery.target_id / "deliveries"
+        folder /= EVENT_FOLDERS.get(delivery.event or "", OTHER_FOLDER)
+        if delivery.event == "pull_request" and delivery.action is not None:
+            folder /= delivery.action
+        return folder
+
+    def _save(self, delivery: Delivery) -> list[Path]:
+        folder = self._folder(delivery)
         folder.mkdir(parents=True, exist_ok=True)
         headers = "".join(f"{name}: {value}\n" for name, value in delivery.headers.items())
         try:

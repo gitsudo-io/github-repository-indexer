@@ -128,7 +128,7 @@ def test_delivery_signed_with_an_empty_secret_is_rejected() -> None:
 
 def saved_names(tmp_path: Path) -> list[str]:
     """The names of the saved files for target 9876."""
-    folder = tmp_path / "9876" / "deliveries"
+    folder = tmp_path / "9876" / "deliveries" / "other"
     return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
 
 
@@ -136,7 +136,7 @@ def test_delivery_is_split_into_headers_and_json_body(client: TestClient, tmp_pa
     response = post(client, ISSUE, "issues")
 
     assert response.status_code == 202
-    folder = tmp_path / "9876" / "deliveries"
+    folder = tmp_path / "9876" / "deliveries" / "other"
     [name, json_name] = saved_names(tmp_path)
     assert name.isdigit()  # the time of the save, in milliseconds
     assert json_name == f"{name}.json"
@@ -167,7 +167,7 @@ def test_body_that_is_not_json_is_saved_whole_in_one_file(
 
     assert response.status_code == 400
     [name] = saved_names(tmp_path)
-    text = (tmp_path / "9876" / "deliveries" / name).read_text()
+    text = (tmp_path / "9876" / "deliveries" / "other" / name).read_text()
     assert "x-github-delivery: abc-123" in text
     assert text.endswith("\n\npayload=%7B%7D\n")
 
@@ -176,13 +176,32 @@ def test_redelivery_is_saved_as_another_entry(client: TestClient, tmp_path: Path
     post(client, ISSUE, "issues")
     post(client, {**ISSUE, "action": "closed"}, "issues")
 
-    folder = tmp_path / "9876" / "deliveries"
+    folder = tmp_path / "9876" / "deliveries" / "other"
     bodies = [
         (folder / name).read_text() for name in saved_names(tmp_path) if name.endswith(".json")
     ]
     assert len(bodies) == 2
     assert any('"action": "opened"' in body for body in bodies)
     assert any('"action": "closed"' in body for body in bodies)
+
+
+def test_pull_requests_and_pushes_are_saved_in_their_own_folders(
+    client: TestClient, tmp_path: Path
+) -> None:
+    pull_request = {"action": "opened", "pull_request": {"number": 3}, "repository": {}}
+    push = {"ref": "refs/heads/main", "commits": [], "repository": {}}
+
+    assert post(client, pull_request, "pull_request", delivery="d-pr").status_code == 202
+    assert post(client, push, "push", delivery="d-push").status_code == 202
+    assert post(client, ISSUE, "issues", delivery="d-issue").status_code == 202
+
+    base = tmp_path / "9876" / "deliveries"
+    assert sorted(path.suffix for path in (base / "pull_requests" / "opened").iterdir()) == [
+        "",
+        ".json",
+    ]
+    assert sorted(path.suffix for path in (base / "push").iterdir()) == ["", ".json"]
+    assert sorted(path.suffix for path in (base / "other").iterdir()) == ["", ".json"]  # `issues`
 
 
 def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:

@@ -21,16 +21,16 @@ from indexer.ports.delivery_store import DeliveryStore
 
 Runner = Callable[[Coroutine[Any, Any, Any]], Any]
 
-HEADERS = {"X-GitHub-Event": "push", "X-GitHub-Delivery": "d-1"}
+HEADERS = {"X-GitHub-Event": "ping", "X-GitHub-Delivery": "d-1"}
 TARGET = {"X-GitHub-Hook-Installation-Target-ID": "42"}
 HEADERS_TEXT = (
-    "x-github-event: push\nx-github-delivery: d-1\nx-github-hook-installation-target-id: 42\n"
+    "x-github-event: ping\nx-github-delivery: d-1\nx-github-hook-installation-target-id: 42\n"
 )
 BODY = b'{"zen": "Keep it logically awesome."}'
 
 
-def make_delivery(body: bytes = BODY, delivery_id: str = "d-1") -> Delivery:
-    headers = {**HEADERS, **TARGET, "X-GitHub-Delivery": delivery_id}
+def make_delivery(body: bytes = BODY, delivery_id: str = "d-1", event: str = "ping") -> Delivery:
+    headers = {**HEADERS, **TARGET, "X-GitHub-Delivery": delivery_id, "X-GitHub-Event": event}
     return Delivery(headers=headers, body=body)
 
 
@@ -101,8 +101,8 @@ def test_delivery_rejects_a_missing_id_header() -> None:
 def test_delivery_reads_its_fields_from_the_headers() -> None:
     delivery = make_delivery()
 
-    assert (delivery.delivery_id, delivery.target_id, delivery.event) == ("d-1", "42", "push")
-    assert delivery.headers["x-github-event"] == "push"  # names are in lower case
+    assert (delivery.delivery_id, delivery.target_id, delivery.event) == ("d-1", "42", "ping")
+    assert delivery.headers["x-github-event"] == "ping"  # names are in lower case
 
 
 # Tests of the file layout, only for the filesystem adapter.
@@ -121,7 +121,7 @@ def test_filesystem_saves_the_headers_and_the_json_body(tmp_path: Path) -> None:
 
     locations = asyncio.run(store.save(make_delivery()))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert locations == [str(folder / str(MS)), str(folder / f"{MS}.json")]
     assert (folder / str(MS)).read_text() == HEADERS_TEXT
     assert json.loads((folder / f"{MS}.json").read_text()) == json.loads(BODY)
@@ -132,7 +132,7 @@ def test_filesystem_saves_a_body_that_is_not_json_in_one_file(tmp_path: Path) ->
 
     locations = asyncio.run(store.save(make_delivery(b"payload=%7B%7D")))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert locations == [str(folder / str(MS))]
     assert (folder / str(MS)).read_text() == f"{HEADERS_TEXT}\npayload=%7B%7D\n"
     assert not (folder / f"{MS}.json").exists()
@@ -144,7 +144,7 @@ def test_filesystem_keeps_a_redelivery_as_a_new_entry(tmp_path: Path) -> None:
     asyncio.run(store.save(make_delivery()))
     asyncio.run(store.save(make_delivery(b'{"zen": "Another."}')))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert sorted(path.name for path in folder.iterdir()) == [
         str(MS),
         f"{MS}.json",
@@ -161,7 +161,7 @@ def test_filesystem_uses_the_next_millisecond_when_the_name_is_taken(tmp_path: P
     first = asyncio.run(store.save(make_delivery(delivery_id="a")))
     second = asyncio.run(store.save(make_delivery(delivery_id="b")))
 
-    folder = tmp_path / "42" / "deliveries"
+    folder = tmp_path / "42" / "deliveries" / "other"
     assert first == [str(folder / str(MS)), str(folder / f"{MS}.json")]
     assert second == [str(folder / str(MS + 1)), str(folder / f"{MS + 1}.json")]
     assert "x-github-delivery: a" in (folder / str(MS)).read_text()
@@ -175,3 +175,76 @@ def test_filesystem_names_files_with_the_current_time_by_default(tmp_path: Path)
 
     after = time.time_ns() // 1_000_000
     assert before <= int(Path(path).name) <= after
+
+
+# Tests of the classification: `Delivery.action` and the folders of the file adapter.
+
+
+@pytest.mark.parametrize(
+    ("body", "action"),
+    [
+        (b'{"action": "opened"}', "opened"),
+        (b'{"action": "ready_for_review"}', "ready_for_review"),
+        (b'{"ref": "refs/heads/main"}', None),  # a push has no action
+        (b'{"action": null}', None),
+        (b'{"action": 7}', None),
+        (b'{"action": "../x"}', None),  # not a safe name
+        (b'{"action": ""}', None),
+        (b'["opened"]', None),
+        (b"payload=%7B%7D", None),
+    ],
+)
+def test_delivery_action_comes_from_the_payload(body: bytes, action: str | None) -> None:
+    assert make_delivery(body, event="pull_request").action == action
+
+
+@pytest.mark.parametrize(
+    ("event", "body", "folder"),
+    [
+        ("pull_request", b'{"action": "opened"}', "pull_requests/opened"),
+        ("pull_request", b'{"action": "synchronize"}', "pull_requests/synchronize"),
+        ("pull_request", b'{"action": "../x"}', "pull_requests"),
+        ("pull_request", b"{}", "pull_requests"),
+        ("pull_request", b"payload=%7B%7D", "pull_requests"),
+        ("push", b'{"ref": "refs/heads/main", "commits": []}', "push"),
+        ("push", b'{"action": "opened"}', "push"),  # only a pull request uses its action
+        ("ping", BODY, "other"),
+        ("issues", b'{"action": "opened"}', "other"),  # not classified
+    ],
+)
+def test_filesystem_puts_each_delivery_in_the_folder_of_its_kind(
+    tmp_path: Path, event: str, body: bytes, folder: str
+) -> None:
+    store = make_store(tmp_path, MS)
+
+    locations = asyncio.run(store.save(make_delivery(body, event=event)))
+
+    expected = tmp_path / "42" / "deliveries" / folder
+    assert Path(locations[0]) == expected / str(MS)
+    assert (expected / str(MS)).is_file()
+
+
+def test_filesystem_names_a_classified_json_file_next_to_its_headers(tmp_path: Path) -> None:
+    store = make_store(tmp_path, MS)
+
+    locations = asyncio.run(
+        store.save(make_delivery(b'{"action": "closed"}', event="pull_request"))
+    )
+
+    folder = tmp_path / "42" / "deliveries" / "pull_requests" / "closed"
+    assert locations == [str(folder / str(MS)), str(folder / f"{MS}.json")]
+    assert "x-github-event: pull_request" in (folder / str(MS)).read_text()
+
+
+def test_filesystem_keeps_each_kind_in_its_own_folder(tmp_path: Path) -> None:
+    store = make_store(tmp_path, MS, MS, MS)
+
+    asyncio.run(store.save(make_delivery(b'{"action": "opened"}', "a", "pull_request")))
+    asyncio.run(store.save(make_delivery(b'{"action": "closed"}', "b", "pull_request")))
+    asyncio.run(store.save(make_delivery(b'{"commits": []}', "c", "push")))
+
+    # The same millisecond in three folders is fine: no file is taken, so no name moves.
+    base = tmp_path / "42" / "deliveries"
+    assert (base / "pull_requests" / "opened" / str(MS)).is_file()
+    assert (base / "pull_requests" / "closed" / str(MS)).is_file()
+    assert (base / "push" / str(MS)).is_file()
