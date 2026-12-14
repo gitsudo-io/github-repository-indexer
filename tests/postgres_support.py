@@ -1,9 +1,12 @@
 """Helpers for the tests that need the compose Postgres (`podman compose up -d`)."""
 
+import importlib.util
 import os
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
+from types import ModuleType
 
 import psycopg
 import pytest
@@ -37,3 +40,21 @@ def fresh_database() -> Generator[str]:
     finally:
         with psycopg.connect(LOCAL_URL, autocommit=True) as admin:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_migrate_script() -> ModuleType:
+    """Load scripts/migrate-db.py as a module (its file name has a hyphen)."""
+    spec = importlib.util.spec_from_file_location("migrate_db", ROOT / "scripts" / "migrate-db.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def apply_migrations(url: str) -> None:
+    """Apply the real migrations of the repository (db/migrations) to the database."""
+    with psycopg.connect(url, autocommit=True) as conn:
+        load_migrate_script().migrate(conn, ROOT / "db" / "migrations")

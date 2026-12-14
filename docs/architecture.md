@@ -89,11 +89,12 @@ class DeliveryStore(Protocol):
 ```
 
 - `save` returns where the delivery is now. The listener puts it in the log.
-- Each `save` keeps the delivery. GitHub sends a redelivery with the same `X-GitHub-Delivery`
-  ID. A second `save` of it adds another entry. It does not replace the first one.
+- GitHub sends a redelivery with the same `X-GitHub-Delivery` ID. What `save` does with it is a
+  choice of the adapter. The file adapter and the in-memory fake add another entry. The Postgres
+  adapter is idempotent: it keeps the first row and returns the same location.
 - An adapter matches the port by its shape. It does not inherit from it.
 
-`DeliveryStoreFileSystemAdapter(root)` is the only adapter today. It saves a delivery to
+There are two adapters. `DeliveryStoreFileSystemAdapter(root)` saves a delivery to
 `{root}/{target id}/deliveries/`. `{ms}` is the time of the save, in milliseconds since the
 Unix epoch. The delivery ID is in the `x-github-delivery` header of the first file. If a file
 with that millisecond exists, the adapter uses the next millisecond. A redelivery therefore
@@ -105,14 +106,27 @@ gets its own files:
 | Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
-git-ignored. The file adapter is for development. A Postgres adapter for the same port is
-planned for stage 2.
+git-ignored. The file adapter is for development.
+
+`DeliveryStorePostgresAdapter(pool)` saves a delivery as one row of the table `webhook_events`
+(migration `0001-create-webhook-events.sql`). `delivery_id` is the primary key, and the insert
+uses `ON CONFLICT DO NOTHING`, so a redelivery changes nothing. The columns:
+
+| Column | Contents |
+| :---- | :---- |
+| `delivery_id` | `X-GitHub-Delivery` (primary key) |
+| `target_id` | `X-GitHub-Hook-Installation-Target-ID` (the repository ID for a repository webhook) |
+| `event`, `action` | `X-GitHub-Event`, and `action` from the payload when there is one |
+| `headers` | All the headers as `jsonb`, names in lower case |
+| `body` | The body as received (`bytea`) |
+| `payload` | The body as `jsonb`. It is NULL when the body is not JSON, or has the character U+0000 (`jsonb` cannot hold it) |
+| `received_at`, `status` | `now()` and `received`. `status` is `received`, `processed` or `failed` (the last two are for stage 3) |
 
 ## Composition root
 
 `create_app(settings, readiness_checks, delivery_store)` in `app.py` builds the application. It
 is the one place that picks the adapters. If you do not give it a `delivery_store`, it makes a
-`DeliveryStoreFileSystemAdapter` for `settings.tmp_dir`. The listener reads the store from
+adapter from `INDEXER_DELIVERY_STORE`: `DeliveryStoreFileSystemAdapter` for `settings.tmp_dir` (`file`, the default) or `DeliveryStorePostgresAdapter` on the shared pool (`postgres`). `postgres` without `INDEXER_DATABASE_URL` raises `MissingDatabaseUrlError` when the app is made. The listener reads the store from
 `app.state.delivery_store`, so it does not know which adapter it uses.
 
 The application also has a start-up check. A `lifespan` hook calls `require_webhook_secret`, and
@@ -125,7 +139,8 @@ secret, because an empty key lets anyone sign a delivery.
 | Test | What it checks |
 | :---- | :---- |
 | `tests/test_webhooks.py` | The listener: signatures, status codes, the files that it makes through the real adapter, and one test with a fake store |
-| `tests/test_delivery_store.py` | The contract of the `DeliveryStore` port. The same tests run against `InMemoryDeliveryStore` and the file adapter. It also tests the file layout. |
+| `tests/test_delivery_store.py` | The contract of the `DeliveryStore` port. The same tests run against `InMemoryDeliveryStore`, the file adapter and the Postgres adapter (skipped without Postgres). It also tests the file layout. |
+| `tests/test_delivery_store_postgres.py` | The Postgres adapter: rows, idempotence, bodies that are not JSON, and the `INDEXER_DELIVERY_STORE` setting |
 | `tests/test_domain.py` | The domain types |
 | `tests/fakes.py` | `InMemoryDeliveryStore`, a fake of the port for tests |
 
@@ -141,5 +156,5 @@ With `INDEXER_DATABASE_URL` set, `create_app` makes one `AsyncConnectionPool` (p
 - No use case or service layer. The listener calls the port directly. A `ReceiveDelivery` use
   case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- The migration script exists (`scripts/migrate-db.py`) but there are no migrations and no tables yet. The first one comes in stage 2.3.
+- Only one table exists (`webhook_events`). Nothing reads it yet, and `status` never changes from `received`. The job queue and the worker come in stage 3.
 - No job queue and no search. They come in later stages.

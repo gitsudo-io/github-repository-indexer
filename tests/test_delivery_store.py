@@ -3,16 +3,23 @@
 import asyncio
 import json
 import time
+from collections.abc import Callable, Coroutine, Generator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fakes import InMemoryDeliveryStore
+from postgres_support import apply_migrations, fresh_database, needs_postgres
+from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
     DeliveryStoreFileSystemAdapter,
 )
+from indexer.adapters.outbound.delivery_store_postgres_adapter import DeliveryStorePostgresAdapter
 from indexer.domain.delivery import Delivery, InvalidDeliveryError
 from indexer.ports.delivery_store import DeliveryStore
+
+Runner = Callable[[Coroutine[Any, Any, Any]], Any]
 
 HEADERS = {"X-GitHub-Event": "push", "X-GitHub-Delivery": "d-1"}
 TARGET = {"X-GitHub-Hook-Installation-Target-ID": "42"}
@@ -27,29 +34,50 @@ def make_delivery(body: bytes = BODY, delivery_id: str = "d-1") -> Delivery:
     return Delivery(headers=headers, body=body)
 
 
-@pytest.fixture(params=["memory", "filesystem"])
-def store(request: pytest.FixtureRequest, tmp_path: Path) -> DeliveryStore:
-    if request.param == "memory":
-        return InMemoryDeliveryStore()
-    return DeliveryStoreFileSystemAdapter(tmp_path)
+@pytest.fixture
+def run() -> Generator[Callable[[Coroutine[Any, Any, Any]], Any]]:
+    """Run coroutines on one event loop: the Postgres pool belongs to the loop that opened it."""
+    with asyncio.Runner() as runner:
+        yield runner.run
 
 
-def test_save_returns_where_the_delivery_is(store: DeliveryStore) -> None:
-    locations = asyncio.run(store.save(make_delivery()))
+@pytest.fixture(params=["memory", "filesystem", pytest.param("postgres", marks=needs_postgres)])
+def kind(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+@pytest.fixture
+def store(kind: str, tmp_path: Path, run: Runner) -> Generator[DeliveryStore]:
+    if kind == "memory":
+        yield InMemoryDeliveryStore()
+    elif kind == "filesystem":
+        yield DeliveryStoreFileSystemAdapter(tmp_path)
+    else:
+        with fresh_database() as url:
+            apply_migrations(url)
+            pool = AsyncConnectionPool(url, open=False)
+            run(pool.open())
+            yield DeliveryStorePostgresAdapter(pool)
+            run(pool.close())
+
+
+def test_save_returns_where_the_delivery_is(store: DeliveryStore, run: Runner) -> None:
+    locations = run(store.save(make_delivery()))
 
     assert locations
     assert all(isinstance(location, str) and location for location in locations)
 
 
-def test_save_again_with_the_same_ids_adds_another_entry(store: DeliveryStore) -> None:
-    first = asyncio.run(store.save(make_delivery()))
-    second = asyncio.run(store.save(make_delivery(b'{"zen": "Another."}')))
+def test_save_again_with_the_same_ids(store: DeliveryStore, kind: str, run: Runner) -> None:
+    """A redelivery is a choice of the adapter: Postgres is idempotent, the others add."""
+    first = run(store.save(make_delivery()))
+    second = run(store.save(make_delivery(b'{"zen": "Another."}')))
 
-    assert first != second
+    assert (first == second) is (kind == "postgres")
 
 
-def test_save_accepts_a_body_that_is_not_json(store: DeliveryStore) -> None:
-    assert asyncio.run(store.save(make_delivery(b"payload=%7B%7D")))
+def test_save_accepts_a_body_that_is_not_json(store: DeliveryStore, run: Runner) -> None:
+    assert run(store.save(make_delivery(b"payload=%7B%7D")))
 
 
 @pytest.mark.parametrize("bad", ["", "../x", "a/b", "a b", "x" * 101])

@@ -10,6 +10,9 @@ from indexer import __version__
 from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
     DeliveryStoreFileSystemAdapter,
 )
+from indexer.adapters.outbound.delivery_store_postgres_adapter import (
+    DeliveryStorePostgresAdapter,
+)
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
 from indexer.config import Settings, get_settings
 from indexer.health import ReadinessCheck
@@ -61,6 +64,22 @@ def make_database_pool(settings: Settings) -> AsyncConnectionPool | None:
     return AsyncConnectionPool(settings.database_url.get_secret_value(), open=False)
 
 
+class MissingDatabaseUrlError(RuntimeError):
+    """`INDEXER_DELIVERY_STORE=postgres` needs `INDEXER_DATABASE_URL`."""
+
+
+def make_delivery_store(settings: Settings, pool: AsyncConnectionPool | None) -> DeliveryStore:
+    """Pick the adapter of the `DeliveryStore` port from `INDEXER_DELIVERY_STORE`."""
+    if settings.delivery_store == "postgres":
+        if pool is None:
+            raise MissingDatabaseUrlError(
+                "INDEXER_DELIVERY_STORE=postgres needs INDEXER_DATABASE_URL "
+                "(see docs/development.md, section 8)."
+            )
+        return DeliveryStorePostgresAdapter(pool)
+    return DeliveryStoreFileSystemAdapter(settings.tmp_dir)
+
+
 def create_app(
     settings: Settings | None = None,
     readiness_checks: dict[str, ReadinessCheck] | None = None,
@@ -68,8 +87,8 @@ def create_app(
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
-    `delivery_store` is the adapter of the `DeliveryStore` port. The default saves the
-    deliveries as files in `INDEXER_TMP_DIR`.
+    `delivery_store` is the adapter of the `DeliveryStore` port. The default comes from
+    `INDEXER_DELIVERY_STORE`: `file` (files in `INDEXER_TMP_DIR`) or `postgres`.
 
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
@@ -77,10 +96,10 @@ def create_app(
     app = FastAPI(title="GitHub repository indexer", version=__version__, lifespan=lifespan)
     app.state.settings = settings or get_settings()
     configure_logging(app.state.settings.log_level)
-    app.state.delivery_store = delivery_store or DeliveryStoreFileSystemAdapter(
-        app.state.settings.tmp_dir
-    )
     app.state.database_pool = make_database_pool(app.state.settings)
+    app.state.delivery_store = delivery_store or make_delivery_store(
+        app.state.settings, app.state.database_pool
+    )
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(
