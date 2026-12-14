@@ -208,6 +208,7 @@ def test_delivery_action_comes_from_the_payload(body: bytes, action: str | None)
         ("pull_request", b"payload=%7B%7D", "pull_requests"),
         ("push", b'{"ref": "refs/heads/main", "commits": []}', "push"),
         ("push", b'{"action": "opened"}', "push"),  # only a pull request uses its action
+        ("label", b'{"action": "created"}', "labels"),  # the action is not a folder
         ("ping", BODY, "other"),
         ("issues", b'{"action": "opened"}', "other"),  # not classified
     ],

@@ -17,6 +17,12 @@ export INDEXER_LOG_LEVEL=info
 # Required: the service does not start if it is not set or is empty.
 export INDEXER_GITHUB_WEBHOOK_SECRET="${GITHUB_WEBHOOK_SECRET:-}"
 
+# A GitHub personal access token (PAT). No code reads it yet: the plan needs it to call the GitHub
+# API (for example to read the labels of a repository, or to index old pull requests).
+# Make it in GitHub (Settings > Developer settings) with read access to the repository, and
+# set it in your own .envrc. Do not put a real token in this file.
+# export INDEXER_GITHUB_TOKEN=
+
 # Postgres from docker-compose.yml (podman compose up -d). Required: the service does not
 # start without it. Run `uv run scripts/migrate-db.py` once to make the tables.
 export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer

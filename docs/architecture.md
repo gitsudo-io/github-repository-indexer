@@ -137,12 +137,14 @@ has a name that is not safe for a folder):
 flowchart TD
     event{"X-GitHub-Event"} -- pull_request --> action{"Usable<br/>action?"}
     event -- push --> push["deliveries/push/"]
+    event -- label --> labels["deliveries/labels/"]
     event -- any other --> other["deliveries/other/"]
     action -- yes --> pra["deliveries/pull_requests/{action}/"]
     action -- no --> pr["deliveries/pull_requests/"]
 ```
 
-A push has no `action`. This is a first, simple classification. The Postgres adapter does not use
+A push has no `action`. A `label` event has one (`created`, `edited` or `deleted`), but it has no
+action folder: all the label events go to `deliveries/labels/`. This is a first, simple classification. The Postgres adapter does not use
 it yet.
 
 `root` is `INDEXER_TMP_DIR` (default `tmp`, relative to where the app runs). The `tmp/` folder is
@@ -213,6 +215,7 @@ projections of the events (see "Projections").
 ```mermaid
 erDiagram
     repository_owners ||--o{ repositories : owns
+    repositories ||--o{ labels : has
     repositories ||--o{ pull_requests : has
 
     repository_owners {
@@ -228,6 +231,13 @@ erDiagram
         text description "can be NULL"
         text visibility "public, private or internal"
         timestamptz updated_at "of the newest event"
+    }
+    labels {
+        bigint id PK
+        bigint repository_id FK
+        text name "unique in the repository"
+        text color "six hexadecimal digits"
+        text description "can be NULL"
     }
     pull_requests {
         bigint id PK
@@ -245,10 +255,11 @@ erDiagram
 | :---- | :---- | :---- |
 | `repository_owners` | `id`, `name`, `type`, `updated_at` | `name` is the login. `type` is GitHub's owner type (`User`, `Organization`, ...). `updated_at` is the time of the newest event that wrote the row |
 | `repositories` | `id`, `owner_id`, `name`, `description`, `visibility`, `updated_at` | `owner_id` references `repository_owners`. `description` can be NULL. `visibility` is `public`, `private` or `internal` (a `CHECK`). `updated_at` is the time of the newest event that wrote the row |
+| `labels` | `id`, `repository_id`, `name`, `color`, `description` | `repository_id` references `repositories`. `(repository_id, name)` is unique. `description` can be NULL. The table has no `updated_at`: an event of the type `label` has no time of its own, so the projection will use only the `labels` list of the `pull_request` events (each has the full list, and the time of the pull request guards it) |
 | `pull_requests` | `id`, `repository_id`, `number`, `title`, `body`, `state` | `repository_id` references `repositories`. `(repository_id, number)` is unique. `body` can be NULL. `state` is `open` or `closed` (a `CHECK`). `created_at` and `updated_at` are the times from GitHub |
 
-Migrations `0002-create-repository-owners-and-repositories.sql` and
-`0003-create-pull-requests.sql` make them. There is no `ON DELETE` rule: a foreign key stops the
+Migrations `0002-create-repository-owners-and-repositories.sql`,
+`0003-create-labels.sql` and `0004-create-pull-requests.sql` make them. There is no `ON DELETE` rule: a foreign key stops the
 delete of a row that others use. A pull request that was merged has the state `closed`: the
 `merged` flag of GitHub is not stored yet.
 

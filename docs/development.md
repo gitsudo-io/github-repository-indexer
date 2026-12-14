@@ -415,6 +415,7 @@ The application then saves the delivery in the folder `tmp/<target id>/deliverie
 | :---- | :---- |
 | `pull_request` | `deliveries/pull_requests/<action>/`, where `<action>` is the `"action"` of the payload: `opened`, `synchronize`, `closed`, ... Without a usable action (it is missing, or not a safe name), `deliveries/pull_requests/` |
 | `push` | `deliveries/push/` |
+| `label` | `deliveries/labels/` (no action folder) |
 | any other (`ping`, `create`, `issues`, ...) | `deliveries/other/` |
 
 `<ms>` is the time of the save, in milliseconds since the Unix epoch. The delivery ID is in the headers file. It saves two files in that folder:
@@ -588,7 +589,7 @@ uv run scripts/local-redelivery.py --tmp-dir /path/to/tmp # another folder (defa
 
 How it works:
 
-- It reads the files in all the folders of `deliveries/` (`pull_requests/<action>/`, `push/`, `other/`, and the files of older versions in `deliveries/` itself). It puts the deliveries in the order of the number in the file name, which is the time of the save in milliseconds. That time becomes `received_at`.
+- It reads the files in all the folders of `deliveries/` (`pull_requests/<action>/`, `push/`, `labels/`, `other/`, and the files of older versions in `deliveries/` itself). It puts the deliveries in the order of the number in the file name, which is the time of the save in milliseconds. That time becomes `received_at`.
 - The insert is idempotent, like the service. A delivery that is in the table already (same `X-GitHub-Delivery`) does not change, and the oldest file of a delivery wins. So you can run the script again, and a redelivery that was saved twice gives one row.
 - All inserts happen in one transaction. A file that cannot be read (for example it has no delivery ID) is skipped with a warning, and the other files are loaded.
 - It does not check the signature again. The service did that before it saved the files.

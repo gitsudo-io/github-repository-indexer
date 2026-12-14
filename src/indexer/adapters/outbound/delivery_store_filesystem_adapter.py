@@ -9,7 +9,7 @@ from pathlib import Path
 from indexer.domain.delivery import Delivery
 
 # The folder of each event type that we classify. Every other event goes to `OTHER_FOLDER`.
-EVENT_FOLDERS = {"pull_request": "pull_requests", "push": "push"}
+EVENT_FOLDERS = {"pull_request": "pull_requests", "push": "push", "label": "labels"}
 OTHER_FOLDER = "other"
 
 
@@ -27,6 +27,8 @@ class DeliveryStoreFileSystemAdapter:
     - `pull_request` goes to `deliveries/pull_requests/{action}/`, for example `.../opened/`.
       Without a usable action it goes to `deliveries/pull_requests/`.
     - `push` goes to `deliveries/push/`.
+    - `label` (a label of a repository was made, changed or deleted) goes to `deliveries/labels/`.
+      The action stays in the body: only a pull request has an action folder.
     - Any other event goes to `deliveries/other/`.
 
     The name of the files is the time of the save, in milliseconds since the Unix epoch

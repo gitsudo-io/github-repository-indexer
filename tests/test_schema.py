@@ -51,6 +51,36 @@ def test_repositories_has_the_expected_columns(conn: psycopg.Connection) -> None
     }
 
 
+def test_labels_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "labels") == {
+        "id": ("bigint", "NO"),
+        "repository_id": ("bigint", "NO"),
+        "name": ("text", "NO"),
+        "color": ("text", "NO"),
+        "description": ("text", "YES"),
+    }
+
+
+def test_a_label_needs_a_repository(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO labels VALUES (1, 99, 'bug', 'd73a4a', NULL)")
+
+
+def test_a_label_may_have_no_description(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    conn.execute("INSERT INTO labels VALUES (1, 10, 'bug', 'd73a4a', NULL)")
+    assert conn.execute("SELECT count(*) FROM labels").fetchone() == (1,)
+
+
+def test_the_name_of_a_label_is_unique_in_its_repository(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    conn.execute("INSERT INTO repositories VALUES (11, 1, 'other', NULL, 'public', now())")
+    conn.execute("INSERT INTO labels VALUES (1, 10, 'bug', 'd73a4a', NULL)")
+    conn.execute("INSERT INTO labels VALUES (2, 11, 'bug', 'd73a4a', NULL)")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute("INSERT INTO labels VALUES (3, 10, 'bug', 'ffffff', NULL)")
+
+
 def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> None:
     assert columns(conn, "pull_requests") == {
         "id": ("bigint", "NO"),
