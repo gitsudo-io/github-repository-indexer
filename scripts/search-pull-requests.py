@@ -4,6 +4,9 @@ Usage: uv run scripts/search-pull-requests.py "retry logic" ["another query" ...
        uv run scripts/search-pull-requests.py "cache" --mode lexical --state open --label bug
        uv run scripts/search-pull-requests.py "cache" --mode all
 
+Without `--repository`, the search covers all the repositories that the service indexed. Use
+`--repository owner/name` to search one repository.
+
 Without `--mode`, each query runs in the `hybrid` mode. Use `--mode all` to run the three modes
 (`hybrid`, `lexical` and `dense`) and compare them. The service must run
 (`uvicorn indexer.app:app --port 8080`). The URL is `--url`, or
@@ -26,7 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("queries", nargs="+", metavar="QUERY")
     parser.add_argument("--mode", choices=(*MODES, "all"), default="hybrid", help="default: hybrid")
-    parser.add_argument("--repository", help="owner/name")
+    parser.add_argument(
+        "--repository", help="owner/name (default: search all the indexed repositories)"
+    )
     parser.add_argument("--state", choices=("open", "closed"))
     parser.add_argument("--label", action="append", default=[], help="can be repeated")
     parser.add_argument("--limit", type=int, default=5)

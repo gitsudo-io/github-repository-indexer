@@ -212,6 +212,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
+| `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
@@ -692,6 +693,18 @@ curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json'
 - Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score` and `snippet`.
 - The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. A pull request that has no embedding yet is found only by its words.
 - The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
+
+To try `/search` from the command line, use `scripts/search-pull-requests.py`. It sends `POST /search` to a running service and prints the results:
+
+```sh
+uv run scripts/search-pull-requests.py "retry logic"
+uv run scripts/search-pull-requests.py "cache" --repository gitsudo-io/github-repository-indexer --state open --label bug
+uv run scripts/search-pull-requests.py "cache" --mode all
+```
+
+- Without `--repository`, the search covers all the repositories that the service indexed. Use `--repository owner/name` to search one repository.
+- Without `--mode`, the script uses `hybrid`. `--mode all` runs the three modes, one after the other, so that you can compare them.
+- The other options are `--state`, `--label` (can be repeated), `--limit` (5 by default) and `--url` (by default `http://127.0.0.1:INDEXER_PORT`).
 
 ### 10.7 Measure the search
 
