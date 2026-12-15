@@ -754,3 +754,18 @@ A reranker reads a query and a document together, and gives a score from 0 to 1.
 - On a laptop, 10 titles take about 0.7 to 0.9 seconds, and 10 titles with 800 characters of body take about 2 seconds. `/search` uses a different task text, `SEARCH_TASK` (the query is a phrase, not a pull request).
 - The task asks if two pull requests are related. A plain search phrase against a title gets low scores, but the order is still useful. Use a pull request as the query for the best results.
 - The tests are in `tests/test_reranker.py`: one contract, run on `FakeReranker` always and on the real model with `uv run --extra embedding pytest -m slow tests/test_reranker.py`.
+
+### 10.10 Find the pull requests that are related to one pull request
+
+`FindRelatedPullRequests` (stage 4.2 and 4.3) finds the pull requests that are like a given one. There is no HTTP route yet. Use the script, which reads the database directly (the service does not need to run):
+
+```sh
+uv run --extra embedding scripts/find-related.py gitsudo-io/github-repository-indexer#28
+uv run --extra embedding scripts/find-related.py yaml-schema/yaml-schema#42 --limit 8 --any-repository
+uv run scripts/find-related.py owner/name#7 --no-rerank   # search order only, no model
+```
+
+- `SearchBackend.similar(pull_request_id)` gives the candidates. It uses the stored embedding of the pull request (no embedder), and the words of its title and body (a query with OR between the words). The two lists are fused with RRF. It never gives the pull request itself. `SearchBackend.get(repository, number)` finds the source.
+- The service reranks the best `--candidates` (50 by default) with the reranker. The reranker reads the title and the first 800 characters of the body of the source and of each candidate. The script prints the order of the search, and then the order of the reranker.
+- By default only the repository of the pull request is searched. `--any-repository` searches all the indexed repositories. `--state` limits the candidates to open or closed pull requests.
+- The time is about 0.1 second for the search. The reranker takes 10 to 20 seconds for 50 candidates on a laptop, and the first run also loads the model. Use fewer candidates (for example `--candidates 20`) when the speed matters.

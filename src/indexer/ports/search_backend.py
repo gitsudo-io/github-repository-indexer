@@ -26,3 +26,21 @@ class SearchBackend(Protocol):
         that the lexical search can use (for example only stop words) finds nothing in that part.
         """
         ...
+
+    async def get(self, repository: str, number: int) -> SearchHit | None:
+        """Give the pull request `owner/name` and `number` (its `score` is 0), or None.
+
+        The hit has the `body`. The caller can use it as the source of `similar`.
+        """
+        ...
+
+    async def similar(
+        self, pull_request_id: int, *, filters: SearchFilters, limit: int
+    ) -> list[SearchHit]:
+        """Give at most `limit` pull requests that are like the given one, the best first.
+
+        The result never has the pull request itself. The search uses the stored embedding (it
+        does not embed again) and the words of the pull request, fused as in a hybrid search. A
+        pull request with no embedding finds only by words. An unknown ID gives an empty list.
+        """
+        ...
