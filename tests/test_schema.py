@@ -272,3 +272,29 @@ def test_a_deferred_check_fails_at_the_commit_if_the_label_is_not_made_again(
         conn.execute("SET CONSTRAINTS pull_request_labels_label_id_fkey DEFERRED")
         conn.execute("DELETE FROM labels WHERE id = 5")
     assert conn.execute("SELECT count(*) FROM labels").fetchone() == (1,)
+
+
+def test_jobs_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "jobs") == {
+        "id": ("bigint", "NO"),
+        "key": ("bigint", "NO"),
+        "delivery_id": ("text", "NO"),
+        "status": ("text", "NO"),
+        "attempts": ("integer", "NO"),
+        "run_after": ("timestamp with time zone", "NO"),
+        "lease_until": ("timestamp with time zone", "YES"),
+        "created_at": ("timestamp with time zone", "NO"),
+    }
+
+
+def test_a_new_job_is_pending_with_no_attempts(conn: psycopg.Connection) -> None:
+    row = conn.execute(
+        "INSERT INTO jobs (key, delivery_id) VALUES (1, 'd-1') RETURNING status, attempts"
+    ).fetchone()
+
+    assert row == ("pending", 0)
+
+
+def test_a_job_rejects_another_status(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("INSERT INTO jobs (key, delivery_id, status) VALUES (1, 'd-1', 'lost')")

@@ -3,8 +3,11 @@
 import hashlib
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from indexer.domain.delivery import Delivery
+from indexer.domain.job import Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 
@@ -88,3 +91,77 @@ class InMemoryPullRequestSearchIndex:
     ) -> None:
         for item, vector in zip(items, vectors, strict=True):
             self.indexed[item.pull_request_id] = (item, list(vector))
+
+
+@dataclass
+class _JobRow:
+    id: int
+    key: int
+    delivery_id: str
+    status: str = "pending"  # pending, running, done or failed
+    attempts: int = 0
+    run_after: datetime | None = None
+    lease_until: datetime | None = None
+
+
+class InMemoryJobQueue:
+    """A `JobQueue` that keeps the jobs in a dict. It follows the rules of the port."""
+
+    def __init__(self, max_attempts: int = 3) -> None:
+        self._max_attempts = max_attempts
+        self._rows: dict[int, _JobRow] = {}
+
+    def enqueue(self, key: int, delivery_id: str) -> int:
+        row = _JobRow(id=len(self._rows) + 1, key=key, delivery_id=delivery_id)
+        row.run_after = datetime.now(UTC)
+        self._rows[row.id] = row
+        return row.id
+
+    def claim(self, max_keys: int, lease: timedelta) -> list[Job]:
+        now = datetime.now(UTC)
+        for row in self._rows.values():
+            if self._lease_ended(row, now) and row.attempts >= self._max_attempts:
+                row.status = "failed"
+        busy = {
+            row.key
+            for row in self._rows.values()
+            if row.status == "running" and not self._lease_ended(row, now)
+        }
+        ready = [
+            row
+            for row in self._rows.values()
+            if row.key not in busy
+            and (
+                (row.status == "pending" and row.run_after is not None and row.run_after <= now)
+                or self._lease_ended(row, now)
+            )
+        ]
+        keys = list(dict.fromkeys(row.key for row in ready))[:max_keys]
+        claimed = [row for row in ready if row.key in keys]
+        for row in claimed:
+            row.status = "running"
+            row.attempts += 1
+            row.lease_until = now + lease
+        return [Job(row.id, row.key, row.delivery_id, row.attempts) for row in claimed]
+
+    def complete(self, job_ids: Sequence[int]) -> None:
+        for job_id in job_ids:
+            row = self._rows[job_id]
+            if row.status == "running":
+                row.status = "done"
+
+    def release(self, job_ids: Sequence[int], delay: timedelta) -> None:
+        now = datetime.now(UTC)
+        for job_id in job_ids:
+            row = self._rows[job_id]
+            if row.status != "running":
+                continue
+            if row.attempts >= self._max_attempts:
+                row.status = "failed"
+            else:
+                row.status = "pending"
+                row.run_after = now + delay
+
+    @staticmethod
+    def _lease_ended(row: _JobRow, now: datetime) -> bool:
+        return row.status == "running" and row.lease_until is not None and row.lease_until <= now
