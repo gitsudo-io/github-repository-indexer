@@ -372,3 +372,18 @@ def test_similar_of_an_unknown_pull_request_finds_nothing(harness: Harness) -> N
     harness.load([doc(1, "Fix the webhook")])
 
     assert harness.similar(99) == []
+
+
+def test_the_snippet_of_a_similar_pull_request_is_the_start_of_its_body(harness: Harness) -> None:
+    template = " Checklist: tests pass, documentation updated." * 10
+    harness.load(
+        [
+            doc(1, "Retry the webhook handler", "Retries when the save fails." + template),
+            doc(2, "Retry webhook handler", "It retries the save of a webhook." + template),
+        ]
+    )
+
+    [hit] = harness.similar(1)
+
+    assert hit.snippet.startswith("It retries the save of a webhook.")
+    assert len(hit.snippet) <= 200

@@ -38,6 +38,7 @@ from indexer.adapters.outbound.search_backend_postgres_adapter import (
 )
 from indexer.config import Settings, get_settings
 from indexer.domain.job import PULL_REQUEST_JOB
+from indexer.find_related import router as find_related_router
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
 from indexer.logs import configure_logging
@@ -47,6 +48,7 @@ from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
 from indexer.ports.reranker import Reranker
 from indexer.search import router as search_router
+from indexer.services.find_related_pull_requests import FindRelatedPullRequests
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
 from indexer.services.search_pull_requests import SearchPullRequests
@@ -153,6 +155,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         backend = SearchBackendPostgresAdapter(pool)
         app.state.search = SearchPullRequests(
             backend, embedder, RerankingSearchBackend(backend, app.state.reranker)
+        )
+    if app.state.find_related is None and pool is not None:
+        # This reranker has the task "related pull request", so it is not the one of the search.
+        app.state.find_related = FindRelatedPullRequests(
+            SearchBackendPostgresAdapter(pool), RerankerQwen3Adapter()
         )
     queue_pool: ConnectionPool | None = None
     if app.state.job_runner is None and pool is not None:
@@ -272,6 +279,7 @@ def create_app(
     embedder: Embedder | None = None,
     search: SearchPullRequests | None = None,
     reranker: Reranker | None = None,
+    find_related: FindRelatedPullRequests | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
@@ -289,6 +297,9 @@ def create_app(
     `reranker` is the one that the default search uses when a request has `rerank` (the default);
     the default is the Qwen3 adapter.
 
+    `find_related` is the use case behind `/find-related`. The default uses Postgres and the Qwen3
+    reranker with the task "judge whether this other pull request is related" (it needs the pool).
+
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
     """
@@ -301,6 +312,7 @@ def create_app(
     app.state.embedder = embedder
     app.state.reranker = reranker
     app.state.search = search  # None: `lifespan` makes a default one
+    app.state.find_related = find_related  # None: `lifespan` makes a default one
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(
@@ -309,6 +321,7 @@ def create_app(
     app.include_router(health_router)
     app.include_router(webhooks_router)
     app.include_router(search_router)
+    app.include_router(find_related_router)
     return app
 
 
