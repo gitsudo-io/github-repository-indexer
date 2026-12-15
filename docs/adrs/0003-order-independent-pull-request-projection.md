@@ -1,6 +1,6 @@
 # 0003. The pull request projection does not depend on the order of the events
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

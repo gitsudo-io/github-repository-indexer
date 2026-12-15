@@ -504,7 +504,7 @@ The schema of the database is made of plain SQL files in `db/migrations/`. The s
 2. Write the SQL in the file. The script runs each file in one transaction: if one statement fails, nothing of that file stays.
 3. Run the script (section 9.2).
 
-Migrations only go forward. To undo a change, add a new migration. Do not edit a migration that is applied: the script warns about it and does not apply it again.
+Migrations are append-only. Never edit a migration that is applied: every schema change is a new numbered file (see ADR 0005). To undo a change, add a new migration. The script warns about a changed file and does not apply it again.
 
 ### 9.2 Run the script
 
@@ -518,7 +518,7 @@ uv run scripts/migrate-db.py --reset    # drop the database, create it again, th
 
 The script makes the table `migrations` on the first run. It has one row for each applied file: `filename`, `file_mtime`, `file_size`, `sha256` and `applied_at`. Then, in order of file name, it prints `unchanged <file>` or `applied <file>`, and at the end `applied N, unchanged N, warnings N`. If the table `migrations` exists but its columns are not the expected ones, the script prints the difference and stops.
 
-With `--reset`, the script drops the database in `INDEXER_DATABASE_URL` and creates it again. Then it applies all the files to the empty database. Use it to start again from nothing. It also deletes `webhook_events`, the source of truth for the other tables (see section 10). It works together with `--strict` and `--dir`. It is destructive, so the script prints a warning before it changes anything:
+With `--reset`, the script drops the database in `INDEXER_DATABASE_URL` and creates it again. Then it applies all the files to the empty database. Use it only to start again from nothing, not to apply an edit of a migration that is applied (see ADR 0005). It also deletes `webhook_events`, the source of truth for the other tables (see section 10). It works together with `--strict` and `--dir`. It is destructive, so the script prints a warning before it changes anything:
 
 ```text
 WARNING: --reset will DROP the database 'indexer' on host 127.0.0.1, port 5432.

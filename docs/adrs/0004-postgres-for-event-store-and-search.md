@@ -1,6 +1,6 @@
 # 0004. Postgres for the event store and the search
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

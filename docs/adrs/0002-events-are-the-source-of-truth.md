@@ -1,6 +1,6 @@
 # 0002. Events are the source of truth; tables are projections
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
