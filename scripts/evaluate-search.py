@@ -9,9 +9,11 @@ reciprocal rank), and the p50 and p95 latency of the search in milliseconds. It 
 size of the two search indexes. It saves the same text to `tmp/eval-DATE.md`, or to `--output`.
 
 A variant is a way to search, built from a name (see `VARIANTS`). Today they are the three modes
-of the Postgres backend: `lexical`, `dense` and `hybrid`. A new approach (for example another
+of the Postgres backend: `lexical`, `dense` and `hybrid`, and the same three with a reranker
+(`lexical-rerank`, `dense-rerank` and `hybrid-rerank`). A new approach (for example another
 index setting, or another engine) is one more entry in `VARIANTS`. The latency does not include
-the embedding of the query, which all variants share.
+the embedding of the query, which all variants share. The latency of a `-rerank` variant does
+include the reranker.
 
 The script reads the database URL from INDEXER_DATABASE_URL, and it uses the real embedding model
 (the first run loads it).
@@ -32,6 +34,7 @@ import yaml
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.embedder_qwen3_adapter import EmbedderQwen3Adapter
+from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK, RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.evaluation import (
     InvalidQuerySetError,
@@ -41,16 +44,31 @@ from indexer.domain.evaluation import (
 )
 from indexer.domain.search import SearchMode
 from indexer.services.evaluate_search import EvaluateSearch, Variant
+from indexer.services.reranking_search_backend import RerankingSearchBackend
+
+# One reranker for all the variants: its model loads once, on the first use.
+RERANKER = RerankerQwen3Adapter(task=SEARCH_TASK)
+
+MODES = (
+    ("lexical", SearchMode.LEXICAL),
+    ("dense", SearchMode.DENSE),
+    ("hybrid", SearchMode.HYBRID),
+)
 
 VARIANTS: dict[str, Callable[[AsyncConnectionPool], Variant]] = {
     name: (
         lambda pool, mode=mode, name=name: Variant(name, SearchBackendPostgresAdapter(pool), mode)
     )
-    for name, mode in (
-        ("lexical", SearchMode.LEXICAL),
-        ("dense", SearchMode.DENSE),
-        ("hybrid", SearchMode.HYBRID),
+    for name, mode in MODES
+} | {
+    f"{name}-rerank": (
+        lambda pool, mode=mode, name=name: Variant(
+            f"{name}-rerank",
+            RerankingSearchBackend(SearchBackendPostgresAdapter(pool), RERANKER),
+            mode,
+        )
     )
+    for name, mode in MODES
 }
 
 INDEX_SIZES = """

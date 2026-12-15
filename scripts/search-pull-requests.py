@@ -7,6 +7,10 @@ Usage: uv run scripts/search-pull-requests.py "retry logic" ["another query" ...
 Without `--repository`, the search covers all the repositories that the service indexed. Use
 `--repository owner/name` to search one repository.
 
+With `--rerank`, a reranker puts the best 10 results in a better order. The score that the script
+prints is then the score of the reranker (0 to 1). It is slower: about 2 seconds, and a few more
+for the first search, because the model loads. Without it, the score is the score of the search.
+
 Without `--mode`, each query runs in the `hybrid` mode. Use `--mode all` to run the three modes
 (`hybrid`, `lexical` and `dense`) and compare them. The service must run
 (`uvicorn indexer.app:app --port 8080`). The URL is `--url`, or
@@ -36,6 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", action="append", default=[], help="can be repeated")
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument(
+        "--rerank", action="store_true", help="rerank the best results (slower; default: off)"
+    )
+    parser.add_argument(
         "--url", default=f"http://127.0.0.1:{os.environ.get('INDEXER_PORT', '8080')}"
     )
     args = parser.parse_args(argv)
@@ -51,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
                     "state": args.state,
                     "labels": args.label,
                     "limit": args.limit,
+                    "rerank": args.rerank,
                 }
                 try:
                     response = client.post("/search", json=body)
@@ -64,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\n{query!r} [{mode}] {len(results)} results ({ms:.0f} ms)")
                 for hit in results:
                     print(
-                        f"  {hit['score']:.4f}  {hit['repository']}#{hit['number']} "
+                        f"  {hit['rerank_score'] or hit['score']:.4f}  "
+                        f"{hit['repository']}#{hit['number']} "
                         f"({hit['state']})  {hit['title']}"
                     )
     return 1 if failed else 0

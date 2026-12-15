@@ -74,6 +74,7 @@ fused AS (
 # `ts_headline` shows the words of the query in the body. With no match, it shows the start.
 SELECT_HITS = """
 SELECT c.id AS pull_request_id, c.number, c.title, c.state, c.repository, ranked.score,
+       coalesce(c.body, '') AS body,
        ts_headline('english', coalesce(nullif(c.body, ''), c.title), q.query,
                    'MinWords=15, MaxWords=35, StartSel="", StopSel=""') AS snippet
 FROM ranked

@@ -36,6 +36,10 @@ class SearchHit:
     repository: str
     score: float
     snippet: str
+    body: str = ""
+    """The text of the pull request. A reranker reads it. The API does not show it."""
+    rerank_score: float | None = None
+    """The score of the reranker (0 to 1). None when the hit was not reranked."""
 
     @property
     def url(self) -> str:

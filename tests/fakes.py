@@ -368,6 +368,7 @@ class InMemorySearchBackend:
                 repository=by_id[id_].repository,
                 score=scores[id_],
                 snippet=(by_id[id_].body or by_id[id_].title)[:200],
+                body=by_id[id_].body or "",
             )
             for id_ in ordered
         ]

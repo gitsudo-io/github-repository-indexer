@@ -32,6 +32,7 @@ from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
+from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK, RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import (
     SearchBackendPostgresAdapter,
 )
@@ -44,9 +45,11 @@ from indexer.ports.delivery_store import DeliveryStore, DeliveryStoreWithJobs
 from indexer.ports.embedder import Embedder
 from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
+from indexer.ports.reranker import Reranker
 from indexer.search import router as search_router
 from indexer.services.delivery_projector import DeliveryProjector
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
+from indexer.services.reranking_search_backend import RerankingSearchBackend
 from indexer.services.search_pull_requests import SearchPullRequests
 from indexer.webhooks import router as webhooks_router
 
@@ -146,8 +149,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         # search share this one embedder.
         app.state.embedder = EmbedderQwen3Adapter()
     if app.state.search is None and pool is not None:
+        # The reranker loads its model on the first search with `rerank`, like the embedder.
+        app.state.reranker = app.state.reranker or RerankerQwen3Adapter(task=SEARCH_TASK)
+        backend = SearchBackendPostgresAdapter(pool)
         app.state.search = SearchPullRequests(
-            SearchBackendPostgresAdapter(pool), app.state.embedder
+            backend, app.state.embedder, RerankingSearchBackend(backend, app.state.reranker)
         )
     queue_pool: ConnectionPool | None = None
     if app.state.job_runner is None and settings.run_jobs:
@@ -270,6 +276,7 @@ def create_app(
     job_runner: JobRunner | None = None,
     embedder: Embedder | None = None,
     search: SearchPullRequests | None = None,
+    reranker: Reranker | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
@@ -286,6 +293,8 @@ def create_app(
     adapter.
 
     `search` is the use case behind `/search`. The default searches Postgres (it needs the pool).
+    `reranker` is the one that the default search uses when a request has `rerank` (the default);
+    the default is the Qwen3 adapter.
 
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
@@ -298,6 +307,7 @@ def create_app(
     app.state.projector = projector  # None: `lifespan` makes the default projector
     app.state.job_runner = job_runner  # None: `lifespan` makes the default one if it is enabled
     app.state.embedder = embedder
+    app.state.reranker = reranker
     app.state.search = search  # None: `lifespan` makes the default one if there is a database
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:

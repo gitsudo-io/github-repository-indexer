@@ -28,6 +28,7 @@ class SearchRequest(BaseModel):
     state: Literal["open", "closed"] | None = None
     labels: list[str] = Field(default_factory=list, max_length=20)
     limit: int = Field(default=10, ge=1, le=MAX_LIMIT)
+    rerank: bool = False
 
 
 class SearchResult(BaseModel):
@@ -38,6 +39,7 @@ class SearchResult(BaseModel):
     state: str
     repository: str
     score: float
+    rerank_score: float | None
     snippet: str
 
 
@@ -54,6 +56,7 @@ def to_result(hit: SearchHit) -> SearchResult:
         state=hit.state,
         repository=hit.repository,
         score=hit.score,
+        rerank_score=hit.rerank_score,
         snippet=hit.snippet,
     )
 
@@ -65,7 +68,9 @@ async def run_search(request: Request, body: SearchRequest) -> SearchResponse:
     filters = SearchFilters(
         repository=body.repository, state=body.state, labels=tuple(dict.fromkeys(body.labels))
     )
-    hits = await search.search(body.query, mode=body.mode, filters=filters, limit=body.limit)
+    hits = await search.search(
+        body.query, mode=body.mode, filters=filters, limit=body.limit, rerank=body.rerank
+    )
     return SearchResponse(results=[to_result(hit) for hit in hits])
 
 
@@ -75,6 +80,10 @@ async def search_post(request: Request, body: SearchRequest) -> SearchResponse:
 
     Filters: `repository` (`owner/name`), `state`, and `labels` (a pull request must have all of
     them). `mode` is `hybrid` (the default), `lexical` or `dense`.
+
+    `rerank` (the default is false) puts the best candidates in a better order with a reranker.
+    It is slower (about 2 seconds). The results are then sorted by `rerank_score`. `score` is
+    always the score of the search.
     """
     return await run_search(request, body)
 
@@ -88,9 +97,16 @@ async def search_get(
     state: Literal["open", "closed"] | None = None,
     label: Annotated[list[str] | None, Query(max_length=20)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 10,
+    rerank: bool = False,
 ) -> SearchResponse:
     """The same as `POST /search`, for `curl`. Repeat `label` to ask for more than one."""
     body = SearchRequest(
-        query=query, mode=mode, repository=repository, state=state, labels=label or [], limit=limit
+        query=query,
+        mode=mode,
+        repository=repository,
+        state=state,
+        labels=label or [],
+        limit=limit,
+        rerank=rerank,
     )
     return await run_search(request, body)
