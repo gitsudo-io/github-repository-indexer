@@ -193,7 +193,7 @@ def rebuild(conn: psycopg.Connection, names: list[str]) -> tuple[Report, dict[st
     conn.execute("SET CONSTRAINTS ALL DEFERRED")
     for name in reversed(names):  # the tables that need other tables go first
         for sql_table in TABLES[name].delete:
-            reports[name].deleted += conn.execute(f"DELETE FROM {sql_table}").rowcount  # ty: ignore[no-matching-overload]
+            reports[name].deleted += conn.execute(f"DELETE FROM {sql_table}").rowcount  # pyright: ignore[reportArgumentType, reportCallIssue]
     for snapshot in pull_request_snapshots(conn, events):
         for name in names:
             TABLES[name].write(conn, snapshot, reports[name])
@@ -241,7 +241,7 @@ def table_names(text: str) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument(
         "--table",

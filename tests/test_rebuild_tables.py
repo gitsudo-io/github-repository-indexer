@@ -423,7 +423,7 @@ def snapshot_of_tables(conn: psycopg.Connection) -> dict[str, list[tuple]]:
         " ORDER BY id",
         "links": "SELECT pull_request_id, label_id FROM pull_request_labels ORDER BY 1, 2",
     }
-    return {name: conn.execute(query).fetchall() for name, query in queries.items()}  # ty: ignore[no-matching-overload]
+    return {name: conn.execute(query).fetchall() for name, query in queries.items()}  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 def add_several_events(conn: psycopg.Connection) -> None:

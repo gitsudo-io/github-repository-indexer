@@ -68,7 +68,7 @@ class MemoryHarness(Harness):
         self.backend = InMemorySearchBackend()
 
     def load(self, documents: Sequence[SearchDocument]) -> None:
-        self.backend.documents = list(documents)  # ty: ignore[missing-attribute]
+        self.backend.documents = list(documents)  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class PostgresHarness(Harness):
@@ -88,13 +88,15 @@ class PostgresHarness(Harness):
         filters: SearchFilters,
         limit: int,
     ) -> list[SearchHit]:
-        async with AsyncConnectionPool(self.url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(self.url, open=False)
+        async with pool:
             await pool.open()
             backend = SearchBackendPostgresAdapter(pool)
             return await backend.search(query, vector, mode=mode, filters=filters, limit=limit)
 
     async def _load(self, documents: Sequence[SearchDocument]) -> None:
-        async with AsyncConnectionPool(self.url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(self.url, open=False)
+        async with pool:
             await pool.open()
             async with pool.connection() as connection:
                 await self._insert(connection, documents)

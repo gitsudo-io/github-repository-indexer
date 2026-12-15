@@ -20,7 +20,8 @@ DOWN_URL = "postgresql://indexer:indexer@127.0.0.1:1/indexer?connect_timeout=1"
 
 def check_with(url: str) -> bool:
     async def run() -> bool:
-        async with AsyncConnectionPool(url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+        async with pool:
             return await PostgresReadinessCheck(pool, timeout=1.0)()
 
     return asyncio.run(run())

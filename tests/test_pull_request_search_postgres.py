@@ -45,7 +45,8 @@ def add_pull_request(url: str, id_: int, title: str, body: str | None) -> None:
 
 
 async def run_indexer(url: str) -> int:
-    async with AsyncConnectionPool(url, open=False) as pool:
+    pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+    async with pool:
         await pool.open()
         return await PullRequestIndexer(
             PullRequestSearchIndexPostgresAdapter(pool), HashEmbedder(1024)
@@ -165,7 +166,8 @@ def test_stale_for_gives_only_the_asked_pull_requests_that_are_stale(url: str) -
     add_pull_request(url, 3, "Three", "c")
 
     async def stale(ids: list[int]) -> list[int]:
-        async with AsyncConnectionPool(url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+        async with pool:
             await pool.open()
             adapter = PullRequestSearchIndexPostgresAdapter(pool)
             return [item.pull_request_id for item in await adapter.stale_for(ids)]

@@ -206,7 +206,8 @@ def test_in_postgres_a_rerun_keeps_one_event_and_the_job_reads_it(url: str) -> N
     items = [rest_pull_request(pr_id=1, title="Old one")]
 
     async def run() -> tuple[list[tuple[str, str | None]], int, str | None]:
-        async with AsyncConnectionPool(url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+        async with pool:
             await pool.open()
             store = DeliveryStorePostgresAdapter(pool)
             use_case = BackfillPullRequests(FakeGitHubClient(items), store)

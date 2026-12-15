@@ -36,8 +36,11 @@ target-version = "py314"
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 
-[tool.ty.environment]
-python-version = "3.14"
+[tool.pyright]
+pythonVersion = "3.14"
+include = ["src", "tests", "scripts"]
+typeCheckingMode = "standard"
+reportUnknownLambdaType = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -46,19 +49,9 @@ markers = ["slow: loads a real model; run with `-m slow`"]
 
 [dependency-groups]
 dev = [
+    "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
     "ruff>=0.17.7",
-    "ty>=1.4.0",
     "types-pyyaml>=6.0.12.20261206",
 ]
-
-# CI does not install the `embedding` extra (it needs torch), so ty cannot resolve its imports.
-[[tool.ty.overrides]]
-include = [
-    "src/indexer/adapters/outbound/embedder_qwen3_adapter.py",
-    "src/indexer/adapters/outbound/reranker_qwen3_adapter.py",
-]
-
-[tool.ty.overrides.rules]
-import-not-found = "ignore"

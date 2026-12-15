@@ -30,7 +30,8 @@ def make_queue(request: pytest.FixtureRequest) -> Generator[QueueFactory]:
         return
     with fresh_database() as url:
         apply_migrations(url)
-        with ConnectionPool(url, open=True) as pool:
+        pool: ConnectionPool = ConnectionPool(url, open=True)
+        with pool:
             yield lambda max_attempts: JobQueuePostgresAdapter(pool, max_attempts=max_attempts)
 
 

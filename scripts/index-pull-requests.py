@@ -43,7 +43,8 @@ async def index(url: str, batch_size: int, *, rebuild: bool = False) -> int:
         raise RuntimeError(
             f"The model gives {embedder.dimensions} numbers, and the column has {VECTOR_SIZE}."
         )
-    async with AsyncConnectionPool(url, open=False) as pool:
+    pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+    async with pool:
         await pool.open()
         if rebuild:
             async with pool.connection() as connection:
@@ -60,7 +61,7 @@ def positive_int(value: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--batch-size", type=positive_int, default=16)
     parser.add_argument(
         "--rebuild",

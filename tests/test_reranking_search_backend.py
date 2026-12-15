@@ -115,7 +115,7 @@ def test_the_use_case_without_a_reranker_never_reranks() -> None:
 def test_the_endpoint_reranks_only_when_asked() -> None:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
-        delivery_store=object(),  # ty: ignore[invalid-argument-type]
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
         search=make_use_case(),
     )
     client = TestClient(app)

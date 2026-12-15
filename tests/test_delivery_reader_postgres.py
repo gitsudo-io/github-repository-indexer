@@ -32,7 +32,8 @@ def test_a_saved_delivery_is_read_back_with_its_headers_and_exact_body(url: str)
     }
 
     async def run() -> tuple[Delivery | None, Delivery | None]:
-        async with AsyncConnectionPool(url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+        async with pool:
             await pool.open()
             await DeliveryStorePostgresAdapter(pool).save(Delivery(headers=headers, body=body))
             reader = DeliveryReaderPostgresAdapter(pool)

@@ -75,7 +75,7 @@ class RerankerQwen3Adapter:
             return scores
 
     def _score_batch(self, query: str, documents: list[str]) -> list[float]:
-        import torch
+        import torch  # pyright: ignore[reportMissingImports]
 
         model, tokenizer, no_id, yes_id = self._load()
         prefix_ids = tokenizer.encode(PREFIX, add_special_tokens=False)
@@ -107,14 +107,14 @@ class RerankerQwen3Adapter:
     def _load(self) -> tuple[Any, Any, int, int]:
         if self._loaded is None:
             try:
-                import torch
-                from transformers import AutoModelForCausalLM, AutoTokenizer
+                import torch  # pyright: ignore[reportMissingImports]
+                from transformers import AutoModelForCausalLM, AutoTokenizer  # pyright: ignore[reportMissingImports]
             except ImportError as error:
                 raise RuntimeError(
                     "The reranker needs the `embedding` extra. Run: uv sync --extra embedding"
                 ) from error
             tokenizer: Any = AutoTokenizer.from_pretrained(self._model_name, padding_side="left")
-            model = AutoModelForCausalLM.from_pretrained(self._model_name, dtype=torch.float32)
+            model: Any = AutoModelForCausalLM.from_pretrained(self._model_name, dtype=torch.float32)
             model.to(self._device or _best_device(torch))
             model.eval()
             no_id = int(tokenizer.convert_tokens_to_ids("no"))
