@@ -1,6 +1,6 @@
 # 0008. The database orders the jobs by key, and a worker takes them in batches
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

@@ -1,6 +1,6 @@
 # 0009. Pykka actors run the jobs, behind a port
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

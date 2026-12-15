@@ -1,6 +1,6 @@
 # 0007. Jobs in a Postgres table; the projection and the indexing run in a job
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
