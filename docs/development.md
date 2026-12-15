@@ -498,6 +498,8 @@ curl -i localhost:8080/readyz   # 200 {"status":"ready","checks":{"postgres":tru
 
 When Postgres is stopped, `/readyz` returns 503 and `"postgres": false`. The application still starts and `/healthz` stays green. After Postgres comes back, the pool reconnects with a back-off, so `/readyz` can stay red for up to about 15 seconds.
 
+If you do not use `docker-compose.yml`, your Postgres needs the `vector` extension (pgvector). At start-up, the application checks three things, and it stops with an error that says which one failed: the extension is **available** (Postgres has its files; stock Postgres does not), it is **installed** in the database (migration `0005` creates it, so run `uv run scripts/migrate-db.py` first), and it is **usable** (a query with the `vector` type and the cosine operator works). If Postgres is not reachable at start-up, the application only logs a warning and starts. The check is `require_vector_extension` in `src/indexer/app.py`, and its tests are in `tests/test_vector_extension.py`.
+
 The tests with the `postgres` marker in `tests/test_postgres.py` use this Postgres. They are skipped when it is not running. To use another database, set `INDEXER_TEST_DATABASE_URL`.
 
 ## 9. Database migrations

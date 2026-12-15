@@ -1,10 +1,13 @@
 """FastAPI application factory."""
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import LiteralString
 
+import psycopg
 from fastapi import FastAPI
 from psycopg_pool import AsyncConnectionPool, ConnectionPool
 
@@ -47,6 +50,8 @@ from indexer.services.process_pull_request_events import ProcessPullRequestEvent
 from indexer.services.search_pull_requests import SearchPullRequests
 from indexer.webhooks import router as webhooks_router
 
+logger = logging.getLogger("indexer.app")
+
 
 class MissingWebhookSecretError(RuntimeError):
     """The webhook secret is not set (or empty), so the service must not start."""
@@ -65,12 +70,73 @@ def require_webhook_secret(settings: Settings) -> None:
         )
 
 
+class MissingVectorExtensionError(RuntimeError):
+    """The `vector` extension (pgvector) is not available, installed or usable in Postgres."""
+
+
+CONNECT_TIMEOUT_SECONDS = 3
+
+AVAILABLE = "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')"
+INSTALLED = "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')"
+USABLE = "SELECT '[1,2,3]'::vector <=> '[1,2,4]'::vector"
+"""A cosine distance of two vectors: it fails if the type or the operator does not work."""
+
+
+async def require_vector_extension(url: str) -> None:
+    """Raise if pgvector is not ready in Postgres. Search and indexing need it.
+
+    It checks three things, in this order, so the error says what to do:
+
+    1. **Available:** Postgres has the files of the extension. Stock Postgres does not. Use the
+       image `pgvector/pgvector` (`docker-compose.yml`) or install pgvector.
+    2. **Installed:** the database has the extension. Migration `0005` creates it, so run
+       `scripts/migrate-db.py`. A database that is not migrated yet does not pass.
+    3. **Usable:** a query with the `vector` type and the cosine operator works.
+
+    If Postgres is not reachable, this only logs a warning. The service starts without the
+    database, and `/readyz` shows the state.
+    """
+    try:
+        async with await psycopg.AsyncConnection.connect(
+            url, connect_timeout=CONNECT_TIMEOUT_SECONDS
+        ) as connection:
+            if not await _is_true(connection, AVAILABLE):
+                raise MissingVectorExtensionError(
+                    "The `vector` extension (pgvector) is not available in Postgres. "
+                    "Use the image pgvector/pgvector (see docker-compose.yml), or install pgvector "
+                    "in your Postgres (see docs/development.md, section 8), "
+                    "and start the service again."
+                )
+            if not await _is_true(connection, INSTALLED):
+                raise MissingVectorExtensionError(
+                    "The `vector` extension (pgvector) is not installed in this database. "
+                    "Run `uv run scripts/migrate-db.py` (migration 0005 creates it), "
+                    "and start the service again."
+                )
+            try:
+                await connection.execute(USABLE)
+            except psycopg.Error as error:
+                raise MissingVectorExtensionError(
+                    f"The `vector` extension (pgvector) is installed but does not work: {error}"
+                ) from error
+    except psycopg.OperationalError as error:
+        logger.warning("Cannot check pgvector: Postgres is not reachable: %s", error)
+
+
+async def _is_true(connection: psycopg.AsyncConnection, query: LiteralString) -> bool:
+    cursor = await connection.execute(query)
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Stop the start-up of the service when the settings are not valid, and run the workers."""
     settings: Settings = app.state.settings
     require_webhook_secret(settings)
     pool: AsyncConnectionPool | None = app.state.database_pool
+    if settings.database_url is not None:
+        await require_vector_extension(settings.database_url.get_secret_value())
     if app.state.delivery_store is None:
         app.state.delivery_store = make_delivery_store(settings, pool)
     if app.state.projector is None and pool is not None:
