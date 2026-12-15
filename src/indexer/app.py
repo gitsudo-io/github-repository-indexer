@@ -29,6 +29,9 @@ from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
+from indexer.adapters.outbound.search_backend_postgres_adapter import (
+    SearchBackendPostgresAdapter,
+)
 from indexer.config import Settings, get_settings
 from indexer.domain.job import PULL_REQUEST_JOB
 from indexer.health import ReadinessCheck
@@ -38,8 +41,10 @@ from indexer.ports.delivery_store import DeliveryStore, DeliveryStoreWithJobs
 from indexer.ports.embedder import Embedder
 from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
+from indexer.search import router as search_router
 from indexer.services.delivery_projector import DeliveryProjector
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
+from indexer.services.search_pull_requests import SearchPullRequests
 from indexer.webhooks import router as webhooks_router
 
 
@@ -70,11 +75,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.delivery_store = make_delivery_store(settings, pool)
     if app.state.projector is None and pool is not None:
         app.state.projector = DeliveryProjector(PullRequestProjectionPostgresAdapter(pool))
+    if app.state.embedder is None and (pool is not None or settings.run_jobs):
+        # The model loads on the first use, so this costs nothing at start-up. The jobs and the
+        # search share this one embedder.
+        app.state.embedder = EmbedderQwen3Adapter()
+    if app.state.search is None and pool is not None:
+        app.state.search = SearchPullRequests(
+            SearchBackendPostgresAdapter(pool), app.state.embedder
+        )
     queue_pool: ConnectionPool | None = None
     if app.state.job_runner is None and settings.run_jobs:
         queue_pool = make_queue_pool(settings)
-        embedder = app.state.embedder or EmbedderQwen3Adapter()
-        app.state.job_runner = make_job_runner(settings, queue_pool, embedder)
+        app.state.job_runner = make_job_runner(settings, queue_pool, app.state.embedder)
     runner: JobRunner | None = app.state.job_runner
     if runner is not None and not isinstance(app.state.delivery_store, DeliveryStoreWithJobs):
         raise JobsNeedAJobStoreError(
@@ -191,6 +203,7 @@ def create_app(
     projector: DeliveryProjector | None = None,
     job_runner: JobRunner | None = None,
     embedder: Embedder | None = None,
+    search: SearchPullRequests | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
@@ -203,7 +216,10 @@ def create_app(
 
     `job_runner` runs the jobs. The default is a Pykka runner that works only when
     `INDEXER_RUN_JOBS=true` (it needs the database). It runs in this process, in worker threads.
-    `embedder` is the one that the default runner uses; the default is the Qwen3 adapter.
+    `embedder` is the one that the default runner and the search use; the default is the Qwen3
+    adapter.
+
+    `search` is the use case behind `/search`. The default searches Postgres (it needs the pool).
 
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
@@ -216,6 +232,7 @@ def create_app(
     app.state.projector = projector  # None: `lifespan` makes the default projector
     app.state.job_runner = job_runner  # None: `lifespan` makes the default one if it is enabled
     app.state.embedder = embedder
+    app.state.search = search  # None: `lifespan` makes the default one if there is a database
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(
@@ -223,6 +240,7 @@ def create_app(
         )
     app.include_router(health_router)
     app.include_router(webhooks_router)
+    app.include_router(search_router)
     return app
 
 
