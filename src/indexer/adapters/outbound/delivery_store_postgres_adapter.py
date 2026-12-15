@@ -44,6 +44,25 @@ class DeliveryStorePostgresAdapter:
         return [f"postgres:webhook_events/{delivery.delivery_id}"]
 
 
+SELECT = "SELECT headers, body FROM webhook_events WHERE delivery_id = %s"
+
+
+class DeliveryReaderPostgresAdapter:
+    """Reads a delivery from the table `webhook_events`: its headers and its exact body."""
+
+    def __init__(self, pool: AsyncConnectionPool) -> None:
+        self._pool = pool
+
+    async def get(self, delivery_id: str) -> Delivery | None:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(SELECT, (delivery_id,))
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        headers, body = row
+        return Delivery(headers=headers, body=bytes(body))
+
+
 def parse_payload(body: bytes) -> object | None:
     """Return the body as JSON, or None when it is not JSON.
 

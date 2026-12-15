@@ -20,6 +20,13 @@ class PullRequestSearchIndex(Protocol):
         """
         ...
 
+    async def stale_for(self, pull_request_ids: Sequence[int]) -> list[IndexablePullRequest]:
+        """Give those of the given pull requests that are not indexed, or that are out of date.
+
+        The rule is the same as for `stale`. Other pull requests are not in the result.
+        """
+        ...
+
     async def save(
         self, items: Sequence[IndexablePullRequest], vectors: Sequence[Sequence[float]]
     ) -> None:

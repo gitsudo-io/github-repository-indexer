@@ -22,6 +22,10 @@ class InMemoryDeliveryStore:
         self.deliveries.append(delivery)
         return [f"memory:{delivery.target_id}/{len(self.deliveries)}"]
 
+    async def get(self, delivery_id: str) -> Delivery | None:
+        """Make this fake a `DeliveryReader` too. It gives the first delivery with this ID."""
+        return next((d for d in self.deliveries if d.delivery_id == delivery_id), None)
+
 
 class InMemoryPullRequestProjection:
     """A `PullRequestProjection` that keeps the newest snapshot of each pull request."""
@@ -74,9 +78,24 @@ class InMemoryPullRequestSearchIndex:
     text and vector of each pull request that `save` got.
     """
 
-    def __init__(self) -> None:
-        self.pull_requests: dict[int, IndexablePullRequest] = {}
+    def __init__(self, source: InMemoryPullRequestProjection | None = None) -> None:
+        """With a `source`, the pull requests are the ones that the projection holds."""
+        self._source = source
+        self._pull_requests: dict[int, IndexablePullRequest] = {}
         self.indexed: dict[int, tuple[IndexablePullRequest, list[float]]] = {}
+
+    @property
+    def pull_requests(self) -> dict[int, IndexablePullRequest]:
+        if self._source is None:
+            return self._pull_requests
+        return {
+            id_: IndexablePullRequest(id_, snapshot.title, snapshot.body)
+            for id_, snapshot in self._source.pull_requests.items()
+        }
+
+    @pull_requests.setter
+    def pull_requests(self, value: dict[int, IndexablePullRequest]) -> None:
+        self._pull_requests = value
 
     async def stale(self, limit: int) -> list[IndexablePullRequest]:
         stale = [
@@ -85,6 +104,14 @@ class InMemoryPullRequestSearchIndex:
             if id_ not in self.indexed or self.indexed[id_][0] != item
         ]
         return stale[:limit]
+
+    async def stale_for(self, pull_request_ids: Sequence[int]) -> list[IndexablePullRequest]:
+        wanted = set(pull_request_ids)
+        return [
+            item
+            for item in await self.stale(len(self.pull_requests))
+            if item.pull_request_id in wanted
+        ]
 
     async def save(
         self, items: Sequence[IndexablePullRequest], vectors: Sequence[Sequence[float]]

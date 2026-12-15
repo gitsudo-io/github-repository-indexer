@@ -11,15 +11,16 @@ SEARCH_TEXT = (
 )
 """The SQL form of `IndexablePullRequest.text`."""
 
-SELECT_STALE = f"""
-SELECT p.id, p.title, p.body
+STALE_FROM = f"""
 FROM pull_requests p
 LEFT JOIN pull_request_search s ON s.pull_request_id = p.id
-WHERE s.pull_request_id IS NULL
-   OR s.content_hash <> encode(sha256(convert_to({SEARCH_TEXT}, 'UTF8')), 'hex')
-ORDER BY p.id
-LIMIT %s
+WHERE (s.pull_request_id IS NULL
+   OR s.content_hash <> encode(sha256(convert_to({SEARCH_TEXT}, 'UTF8')), 'hex'))
 """
+
+SELECT_STALE = f"SELECT p.id, p.title, p.body {STALE_FROM} ORDER BY p.id LIMIT %s"
+
+SELECT_STALE_FOR = f"SELECT p.id, p.title, p.body {STALE_FROM} AND p.id = ANY(%s) ORDER BY p.id"
 
 UPSERT_SEARCH = """
 INSERT INTO pull_request_search (pull_request_id, content_hash, embedding)
@@ -45,6 +46,12 @@ class PullRequestSearchIndexPostgresAdapter:
     async def stale(self, limit: int) -> list[IndexablePullRequest]:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(SELECT_STALE, (limit,))
+            rows = await cursor.fetchall()
+        return [IndexablePullRequest(id_, title, body) for id_, title, body in rows]
+
+    async def stale_for(self, pull_request_ids: Sequence[int]) -> list[IndexablePullRequest]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(SELECT_STALE_FOR, (list(pull_request_ids),))
             rows = await cursor.fetchall()
         return [IndexablePullRequest(id_, title, body) for id_, title, body in rows]
 
