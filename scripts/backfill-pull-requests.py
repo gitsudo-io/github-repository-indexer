@@ -1,0 +1,96 @@
+"""Read the pull requests of a repository from GitHub, and queue them for indexing.
+
+Usage: uv run scripts/backfill-pull-requests.py OWNER/REPO [--since 2026-01-01]
+
+The script calls the GitHub REST API (`GET /repos/{owner}/{repo}/pulls?state=all`). It saves
+each pull request as a synthetic `pull_request` event (action `backfill`) with a job, in one
+transaction. The service does the rest, as for a real webhook: its job workers project the pull
+request and index it (`INDEXER_RUN_JOBS=true`). If the service is not running, the jobs wait in
+the table `jobs` until it runs. Because the events are in `webhook_events`, a rebuild of the
+tables (scripts/rebuild-tables.py) keeps the backfilled pull requests.
+
+You can run the script again at any time. A pull request that did not change has the same
+delivery ID, so its event is saved once. It gets one more job, and the job does not embed it
+again because its text has the same hash.
+
+`--since` is a date or a time with a time zone (for example `2026-01-01` or
+`2026-01-01T12:00:00+00:00`). A date has the time zone UTC. The script reads only the pull
+requests that were updated on or after it. Without `--since`, it reads all of them.
+
+The script reads INDEXER_DATABASE_URL. It reads INDEXER_GITHUB_TOKEN if it is set (a public
+repository works without a token, but GitHub gives few requests per hour). The script never
+prints the token.
+
+Exit code: 0 when it finished, 1 on an error, 2 when the arguments or the settings are not valid.
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import UTC, datetime
+
+import psycopg
+from psycopg_pool import AsyncConnectionPool
+
+from indexer.adapters.outbound.delivery_store_postgres_adapter import (
+    DeliveryStorePostgresAdapter,
+)
+from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
+from indexer.ports.github_client import GitHubError
+from indexer.services.backfill_pull_requests import BackfillPullRequests, BackfillResult
+
+
+async def backfill(
+    url: str, token: str | None, owner: str, repository: str, since: datetime | None
+) -> BackfillResult:
+    github = GitHubClientHttpxAdapter(token)
+    try:
+        async with AsyncConnectionPool(url, open=False) as pool:
+            await pool.open()
+            use_case = BackfillPullRequests(github, DeliveryStorePostgresAdapter(pool))
+            return await use_case.run(owner, repository, since=since)
+    finally:
+        await github.aclose()
+
+
+def repository_name(value: str) -> tuple[str, str]:
+    owner, _, name = value.partition("/")
+    if not owner or not name or "/" in name:
+        raise argparse.ArgumentTypeError("must look like OWNER/REPO")
+    return owner, name
+
+
+def moment(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "must be a date or a time, for example 2026-01-01"
+        ) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("repository", type=repository_name, metavar="OWNER/REPO")
+    parser.add_argument("--since", type=moment, help="only pull requests updated on or after this")
+    args = parser.parse_args(argv)
+
+    url = os.environ.get("INDEXER_DATABASE_URL")
+    if not url:
+        print("error: INDEXER_DATABASE_URL is not set", file=sys.stderr)
+        return 2
+    token = os.environ.get("INDEXER_GITHUB_TOKEN") or None
+    owner, name = args.repository
+    try:
+        result = asyncio.run(backfill(url, token, owner, name, args.since))
+    except (psycopg.Error, GitHubError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(f"queued {result.saved} pull requests ({result.skipped} skipped)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

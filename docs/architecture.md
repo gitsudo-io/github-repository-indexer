@@ -316,6 +316,11 @@ flowchart LR
 | `PullRequestSearchIndexPostgresAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/pull_request_search_index_postgres_adapter.py` |
 | `PullRequestIndexer` | Use case | `src/indexer/services/pull_request_indexer.py` |
 | `scripts/index-pull-requests.py` | Composition root (a script) | `scripts/index-pull-requests.py` |
+| `backfill_delivery` | Domain (a synthetic `pull_request` delivery from a REST item) | `src/indexer/domain/backfill.py` |
+| `GitHubClient` | Port (outbound) | `src/indexer/ports/github_client.py` |
+| `GitHubClientHttpxAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/github_client_httpx_adapter.py` |
+| `BackfillPullRequests` | Use case (saves each old pull request as an event and a job) | `src/indexer/services/backfill_pull_requests.py` |
+| `scripts/backfill-pull-requests.py` | Composition root (a script) | `scripts/backfill-pull-requests.py` |
 
 A rebuild of `pull_requests` keeps the search rows, because embedding is slow. The rebuild writes the same pull requests again, and the checks of the foreign key wait until the end of its transaction. Run `scripts/index-pull-requests.py` after it, to index the pull requests whose title or body changed. Use `--rebuild` to make the whole table again.
 

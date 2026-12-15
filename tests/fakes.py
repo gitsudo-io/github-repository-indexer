@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import math
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -270,3 +270,23 @@ class InlineJobRunner:
                 failed += result.failed
             self._queue.complete(done)
             self._queue.release(failed, self._settings.retry_delay)
+
+
+class FakeGitHubClient:
+    """A `GitHubClient` that gives the pull requests that the test put in `pull_requests`.
+
+    The items must be in the order of the real API: the most recently updated first.
+    """
+
+    def __init__(self, pull_requests: list[dict[str, Any]] | None = None) -> None:
+        self.pull_requests = pull_requests or []
+        self.calls: list[tuple[str, str, datetime | None]] = []
+
+    async def list_pull_requests(
+        self, owner: str, repository: str, *, since: datetime | None = None
+    ) -> AsyncGenerator[dict[str, Any]]:
+        self.calls.append((owner, repository, since))
+        for item in self.pull_requests:
+            if since is not None and datetime.fromisoformat(item["updated_at"]) < since:
+                return
+            yield item

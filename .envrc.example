@@ -30,8 +30,8 @@ export INDEXER_SAVE_DELIVERY_FILES='true'
 # webhook in GitHub. Do not put a real secret in this file. See docs/development.md, section 6.1.
 export INDEXER_GITHUB_WEBHOOK_SECRET=
 
-# A GitHub personal access token (PAT). No code reads it yet: the plan needs it to call the GitHub
-# API (for example to read the labels of a repository, or to index old pull requests).
+# A GitHub personal access token (PAT). Optional. Only scripts/backfill-pull-requests.py reads it, to call
+# the GitHub REST API. Without it, you can read public repositories, with a low limit of requests.
 # Make it in GitHub (Settings > Developer settings) with read access to the repository, and
 # set it in your own .envrc. Do not put a real token in this file.
 export INDEXER_GITHUB_TOKEN=
