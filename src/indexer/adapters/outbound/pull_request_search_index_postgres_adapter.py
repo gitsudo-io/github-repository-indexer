@@ -6,23 +6,25 @@ from psycopg_pool import AsyncConnectionPool
 
 from indexer.domain.pull_request_search import IndexablePullRequest
 
-SELECT_STALE = """
+SEARCH_TEXT = (
+    "CASE WHEN coalesce(p.body, '') = '' THEN p.title ELSE p.title || E'\\n\\n' || p.body END"
+)
+"""The SQL form of `IndexablePullRequest.text`."""
+
+SELECT_STALE = f"""
 SELECT p.id, p.title, p.body
 FROM pull_requests p
 LEFT JOIN pull_request_search s ON s.pull_request_id = p.id
 WHERE s.pull_request_id IS NULL
-   OR s.title IS DISTINCT FROM p.title
-   OR s.body IS DISTINCT FROM p.body
+   OR s.content_hash <> encode(sha256(convert_to({SEARCH_TEXT}, 'UTF8')), 'hex')
 ORDER BY p.id
 LIMIT %s
 """
 
 UPSERT_SEARCH = """
-INSERT INTO pull_request_search (pull_request_id, title, body, content_hash, embedding)
-VALUES (%s, %s, %s, %s, %s::vector)
+INSERT INTO pull_request_search (pull_request_id, content_hash, embedding)
+VALUES (%s, %s, %s::vector)
 ON CONFLICT (pull_request_id) DO UPDATE SET
-    title = EXCLUDED.title,
-    body = EXCLUDED.body,
     content_hash = EXCLUDED.content_hash,
     embedding = EXCLUDED.embedding,
     indexed_at = now()
@@ -57,8 +59,6 @@ class PullRequestSearchIndexPostgresAdapter:
                     UPSERT_SEARCH,
                     (
                         item.pull_request_id,
-                        item.title,
-                        item.body,
                         item.content_hash,
                         vector_literal(vector),
                     ),

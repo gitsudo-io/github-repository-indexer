@@ -3,9 +3,9 @@
 Usage: uv run --extra embedding scripts/index-pull-requests.py [--batch-size 16] [--rebuild]
 
 The script reads the rows of `pull_requests` and writes `pull_request_search` (see migration
-0005). A pull request is indexed when it has no search row, or when its title or body is not the
-same as the saved copy. A change of state or labels does not need a new index. So you can run
-the script again at any time: when nothing changed, it does nothing.
+0005). A pull request is indexed when it has no search row, or when the hash of its title and body
+is not the same as the saved hash. A change of state or labels does not need a new index.
+So you can run the script again at any time: when nothing changed, it does nothing.
 
 `pull_request_search` is a projection of `pull_requests`: you can delete it and make it again at
 any time. A rebuild of `pull_requests` (scripts/rebuild-tables.py) keeps its rows, because the

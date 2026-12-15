@@ -627,7 +627,7 @@ The tests are in `tests/test_local_redelivery.py`. They write the files with the
 
 ### 10.3 Index the pull requests for search
 
-`pull_request_search` is a projection of `pull_requests`: it has the text, a `tsvector` and an embedding of each pull request. The script `scripts/index-pull-requests.py` fills it. It needs the extra `embedding` (torch and sentence-transformers) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
+`pull_requests` has a `tsvector` column that the database fills. `pull_request_search` is a projection of `pull_requests`: it has the embedding of each pull request. The script `scripts/index-pull-requests.py` fills it. It needs the extra `embedding` (torch and sentence-transformers) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
 
 ```sh
 uv sync --extra embedding
@@ -635,7 +635,7 @@ uv run --extra embedding scripts/index-pull-requests.py                # new and
 uv run --extra embedding scripts/index-pull-requests.py --rebuild      # delete all the rows, then embed all
 ```
 
-The script embeds a pull request only when it has no row, or when its title or body is not the same as the saved copy. A change of state or labels needs no new embedding. So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
+The script embeds a pull request only when it has no row, or when the hash of its title and body is not the same as the saved hash. A change of state or labels needs no new embedding. So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
 
 ```sql
 SELECT pull_request_id, vector_dims(embedding) FROM pull_request_search;

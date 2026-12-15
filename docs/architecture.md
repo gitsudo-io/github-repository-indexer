@@ -289,21 +289,20 @@ The foreign keys wait until the commit, so a table that other tables point to ca
 
 ## The search index
 
-`pull_request_search` is a projection of `pull_requests`, as `pull_requests` is a projection of the events. So the chain is: events, then `pull_requests`, then `pull_request_search`. We can delete it and make it again from `pull_requests` at any time. The search queries (lexical, semantic and hybrid) and `/search` are not built yet. Today the table is filled and indexed.
+The lexical index is a column of `pull_requests`. The embeddings are in `pull_request_search`, a projection of `pull_requests`, as `pull_requests` is a projection of the events. So the chain is: events, then `pull_requests`, then `pull_request_search`. We can delete the table and make it again from `pull_requests` at any time. The search queries (lexical, semantic and hybrid) and `/search` are not built yet. Today the embeddings are made and indexed.
 
-| Column | Notes |
-| :-- | :-- |
-| `pull_request_id` | The primary key. It references `pull_requests`, with no `ON DELETE` rule |
-| `title`, `body` | A copy of the text that was indexed. If it differs from the pull request, the row is out of date |
-| `content_hash` | The SHA-256 of the search text: the title, a blank line, and the body |
-| `embedding` | `vector(1024)`, from Qwen3-Embedding-0.6B. NULL until it is embedded. An HNSW index with `vector_cosine_ops` serves the search by cosine distance (`<=>`) |
-| `tsv` | A `tsvector` that the database makes from `title` (weight A) and `body` (weight B), with the `english` configuration. A GIN index serves it. A word in the title ranks higher than the same word in the body |
+| Where | Column | Notes |
+| :-- | :-- | :-- |
+| `pull_requests` | `tsv` | A `tsvector` that the database makes from `title` (weight A) and `body` (weight B), with the `english` configuration. A GIN index serves it. A word in the title ranks higher than the same word in the body. It is cheap, so it is a column of the row, and no text is copied |
+| `pull_request_search` | `pull_request_id` | The primary key. It references `pull_requests`, with no `ON DELETE` rule |
+| `pull_request_search` | `content_hash` | The SHA-256 of the text that was embedded: the title, a blank line, and the body. If the hash of the current text is not the same, the row is out of date |
+| `pull_request_search` | `embedding` | `vector(1024)`, from Qwen3-Embedding-0.6B. NULL until it is embedded. An HNSW index with `vector_cosine_ops` serves the search by cosine distance (`<=>`) |
 
-Migration `0005-create-pull-request-search.sql` makes the table and the extension `vector`. The Postgres image is `pgvector/pgvector:pg17`.
+Migration `0005-create-pull-request-search.sql` adds the column `tsv`, makes the table and the extension `vector`. The Postgres image is `pgvector/pgvector:pg17`.
 
 ```mermaid
 flowchart LR
-    prs[("pull_requests")] --> stale["PullRequestSearchIndex.stale<br/>(no row, or a different title or body)"]
+    prs[("pull_requests")] --> stale["PullRequestSearchIndex.stale<br/>(no row, or a different hash)"]
     stale --> indexer["PullRequestIndexer"]
     indexer --> embedder["Embedder.embed_documents"]
     embedder --> save["PullRequestSearchIndex.save"]

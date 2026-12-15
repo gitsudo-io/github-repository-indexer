@@ -15,6 +15,7 @@ from psycopg_pool import AsyncConnectionPool
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
+from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.services.pull_request_indexer import PullRequestIndexer
 
 pytestmark = needs_postgres
@@ -72,16 +73,16 @@ def test_a_second_run_does_nothing_and_an_edit_is_indexed_again(url: str) -> Non
     add_pull_request(url, 1, "Fix the login bug", "A new body")
     assert asyncio.run(run_indexer(url)) == 1
     with psycopg.connect(url) as conn:
-        assert conn.execute("SELECT body FROM pull_request_search").fetchone() == ("A new body",)
+        hashes = conn.execute("SELECT content_hash FROM pull_request_search").fetchall()
+    assert hashes == [(IndexablePullRequest(1, "Fix the login bug", "A new body").content_hash,)]
 
 
 def test_a_word_in_the_title_ranks_above_the_same_word_in_the_body(url: str) -> None:
     add_pull_request(url, 1, "Improve the cache", "A change about the login page.")
     add_pull_request(url, 2, "Fix the login bug", "A change about the cache.")
-    asyncio.run(run_indexer(url))
     with psycopg.connect(url) as conn:
         rows = conn.execute(
-            "SELECT pull_request_id FROM pull_request_search"
+            "SELECT id FROM pull_requests"
             " WHERE tsv @@ websearch_to_tsquery('english', 'login')"
             " ORDER BY ts_rank(tsv, websearch_to_tsquery('english', 'login')) DESC"
         ).fetchall()
@@ -103,12 +104,30 @@ def test_the_nearest_vector_by_cosine_distance_is_the_same_text(url: str) -> Non
     assert nearest == (1,)
 
 
+def test_the_sql_hash_is_the_same_as_the_python_hash(url: str) -> None:
+    texts = [
+        ("Title only", None),
+        ("Empty body", ""),
+        ("With body", "Line one\nLine two"),
+        ("é ü", "ß"),
+    ]
+    for id_, (title, body) in enumerate(texts, start=1):
+        add_pull_request(url, id_, title, body)
+    asyncio.run(run_indexer(url))
+    with psycopg.connect(url) as conn:
+        saved = conn.execute("SELECT content_hash FROM pull_request_search ORDER BY 1").fetchall()
+    expected = [IndexablePullRequest(i, t, b).content_hash for i, (t, b) in enumerate(texts, 1)]
+    assert saved == [(h,) for h in sorted(expected)]
+    assert asyncio.run(run_indexer(url)) == 0
+
+
 def test_the_indexes_are_gin_and_hnsw_with_cosine_ops(url: str) -> None:
     with psycopg.connect(url) as conn:
         definitions = [
             row[0]
             for row in conn.execute(
-                "SELECT indexdef FROM pg_indexes WHERE tablename = 'pull_request_search'"
+                "SELECT indexdef FROM pg_indexes"
+                " WHERE tablename IN ('pull_requests', 'pull_request_search')"
             )
         ]
     assert any("USING gin (tsv)" in d for d in definitions)
