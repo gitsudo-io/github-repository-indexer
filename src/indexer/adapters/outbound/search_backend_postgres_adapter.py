@@ -87,6 +87,19 @@ ORDER BY ranked.score DESC, c.id
 LIMIT %(limit)s
 """
 
+# The snippet of `similar` is the start of the body. The query has all the words of the source,
+# so `ts_headline` would show the part with the most of them: often the template of the pull
+# request ("Checklist", "Tests pass"), not its summary.
+SIMILAR_SELECT_HITS = """
+SELECT c.id AS pull_request_id, c.number, c.title, c.state, c.repository, ranked.score,
+       coalesce(c.body, '') AS body,
+       left(coalesce(nullif(c.body, ''), c.title), 200) AS snippet
+FROM ranked
+JOIN candidates c ON c.id = ranked.id
+ORDER BY ranked.score DESC, c.id
+LIMIT %(limit)s
+"""
+
 SQL: dict[SearchMode, LiteralString] = {
     SearchMode.LEXICAL: f"{CANDIDATES}{QUERY}, {LEXICAL}, ranked AS (SELECT id, score FROM lexical)"
     f"{SELECT_HITS}",
@@ -134,7 +147,7 @@ dense AS (
 
 SIMILAR_SQL: LiteralString = (
     f"{CANDIDATES}{SOURCE}, {SIMILAR_LEXICAL}, {SIMILAR_DENSE}, {FUSED}, "
-    f"ranked AS (SELECT * FROM fused){SELECT_HITS}"
+    f"ranked AS (SELECT * FROM fused){SIMILAR_SELECT_HITS}"
 )
 
 GET_SQL = """
