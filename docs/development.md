@@ -669,12 +669,14 @@ A webhook only tells us about pull requests that change after the webhook exists
 ```sh
 uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer
 uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer --since 2026-01-01
+uv run scripts/backfill-pull-requests.py https://github.com/gitsudo-io/github-repository-indexer
 ```
 
 The script saves each pull request as a synthetic `pull_request` event (the action is `backfill`, and the delivery ID is `backfill-{repository ID}-{number}-{time of the last update}`) and one job, in one transaction. It does not project or embed. The job workers of the service do that (section 10.4), the same way as for a real event. If the service is not running, the jobs wait in the `jobs` table. Because the events are in `webhook_events`, `scripts/rebuild-tables.py` keeps the backfilled pull requests.
 
 - `INDEXER_DATABASE_URL` is required. `INDEXER_GITHUB_TOKEN` is optional: a public repository works without it, but GitHub then gives only 60 requests for each hour (a page has 100 pull requests). When GitHub says that the limit is reached, the script waits until the limit resets (for up to two minutes), and then stops with an error.
 - You can run the script again. A pull request that did not change keeps its delivery ID, so its event is saved once. It gets one more job, and the job does not embed it again because the hash of its text is the same.
+- The repository is `OWNER/REPO`, or the URL of its page on github.com, with or without the scheme (`https://github.com/OWNER/REPO` or `github.com/OWNER/REPO`). Other hosts are not supported.
 - `--since` stops the reading at the first pull request that was updated before the date.
 - The tests are in `tests/test_backfill.py`. They use `httpx2.MockTransport`, so they do not call GitHub.
 
@@ -692,7 +694,7 @@ curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json'
 - `mode`: `hybrid` (the default), `lexical` (words only, no embedding model) or `dense` (meaning only). Hybrid takes the best 50 results of each part and fuses them with reciprocal rank fusion (RRF, constant 60). The scores of two modes are not comparable.
 - Filters: `repository` (`owner/name`), `state` (`open` or `closed`), and `label` (`labels` in the JSON body). A pull request must have all the labels. `limit` is 1 to 50 (the default is 10).
 - Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score`, `rerank_score` and `snippet`.
-- `rerank` (`true` by default): the search takes the best 10 results (or `limit`, if it is more), and a reranker (section 10.8) puts them in a better order. The results are then in the order of `rerank_score` (0 to 1). `score` stays the score of the search. With `rerank=false`, `rerank_score` is `null`, and the search is as fast as before. The reranker reads the title and the first 800 characters of the body. The first reranked search loads the model (about 5 seconds), and the next ones take about 1 to 2 seconds. A search with `rerank=true` needs `uv sync --extra embedding`, also in `lexical` mode.
+- `rerank` (`false` by default, see ADR 0010): with `rerank=true`, the search takes the best 10 results (or `limit`, if it is more), and a reranker (section 10.8) puts them in a better order. The results are then in the order of `rerank_score` (0 to 1). `score` stays the score of the search. Without `rerank`, `rerank_score` is `null`, and the search is as fast as before. The reranker reads the title and the first 800 characters of the body. The first reranked search loads the model (about 5 seconds), and the next ones take about 1 to 2 seconds. A search with `rerank=true` needs `uv sync --extra embedding`, also in `lexical` mode. Try it: `curl -s 'http://127.0.0.1:8080/search?query=deploy+to+production&rerank=true'`.
 - The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. A pull request that has no embedding yet is found only by its words.
 - The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
 
@@ -705,7 +707,7 @@ uv run scripts/search-pull-requests.py "cache" --mode all
 ```
 
 - Without `--repository`, the search covers all the repositories that the service indexed. Use `--repository owner/name` to search one repository.
-- The script reranks by default, and prints the `rerank_score`. Use `--no-rerank` for the score of the search alone.
+- With `--rerank`, the script asks for a reranked search and prints the `rerank_score`. Without it, the script prints the score of the search.
 - Without `--mode`, the script uses `hybrid`. `--mode all` runs the three modes, one after the other, so that you can compare them.
 - The other options are `--state`, `--label` (can be repeated), `--limit` (5 by default) and `--url` (by default `http://127.0.0.1:INDEXER_PORT`).
 
@@ -727,7 +729,7 @@ uv run --extra embedding scripts/evaluate-search.py eval/queries/github-reposito
 
 ### 10.8 The reranker
 
-A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. `/search` uses it when `rerank` is true (section 10.6). Stage 4.2 and later will use it too.
+A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. `/search` uses it when a request has `rerank=true` (section 10.6, ADR 0010). Stage 4.2 and later will use it too.
 
 - The port is `Reranker.score(query, documents)`. It returns one score for each document, in the same order. It does not sort.
 - `RerankerQwen3Adapter` runs `Qwen/Qwen3-Reranker-0.6B` on this machine. It needs `uv sync --extra embedding`. The first use downloads the model, and it loads on the first call. The model answers `yes` or `no`, and the score is the probability of `yes`. The task text is the argument `task` (the default asks whether two pull requests are related). A document is cut at 1024 tokens; the task and the query are never cut.

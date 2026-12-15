@@ -1,6 +1,11 @@
 """Read the pull requests of a repository from GitHub, and queue them for indexing.
 
 Usage: uv run scripts/backfill-pull-requests.py OWNER/REPO [--since 2026-01-01]
+       uv run scripts/backfill-pull-requests.py https://github.com/OWNER/REPO
+
+The repository is `OWNER/REPO`, or the URL of its page on github.com, with or without the scheme
+(`https://github.com/OWNER/REPO` and `github.com/OWNER/REPO`). A trailing `/` or `.git` is
+accepted. Only github.com is supported.
 
 The script calls the GitHub REST API (`GET /repos/{owner}/{repo}/pulls?state=all`). It saves
 each pull request as a synthetic `pull_request` event (action `backfill`) with a job, in one
@@ -55,10 +60,22 @@ async def backfill(
 
 
 def repository_name(value: str) -> tuple[str, str]:
-    owner, _, name = value.partition("/")
-    if not owner or not name or "/" in name:
-        raise argparse.ArgumentTypeError("must look like OWNER/REPO")
-    return owner, name
+    """Read `OWNER/REPO` or a github.com URL (with or without the scheme) of a repository."""
+    text = value.strip()
+    for scheme in ("https://", "http://"):
+        if text.lower().startswith(scheme):
+            text = text[len(scheme) :]
+            break
+    parts = text.rstrip("/").removesuffix(".git").split("/")
+    if parts[0].lower() in ("github.com", "www.github.com"):
+        parts = parts[1:]
+    elif "." in parts[0]:  # a GitHub owner has no dot, so this is another host
+        raise argparse.ArgumentTypeError("only github.com is supported")
+    if len(parts) != 2 or not all(parts):
+        raise argparse.ArgumentTypeError(
+            "must look like OWNER/REPO or https://github.com/OWNER/REPO"
+        )
+    return parts[0], parts[1]
 
 
 def moment(value: str) -> datetime:
@@ -73,7 +90,12 @@ def moment(value: str) -> datetime:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("repository", type=repository_name, metavar="OWNER/REPO")
+    parser.add_argument(
+        "repository",
+        type=repository_name,
+        metavar="OWNER/REPO",
+        help="OWNER/REPO, or the URL of the repository on github.com",
+    )
     parser.add_argument("--since", type=moment, help="only pull requests updated on or after this")
     args = parser.parse_args(argv)
 

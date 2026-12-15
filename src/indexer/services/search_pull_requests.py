@@ -8,7 +8,7 @@ from indexer.ports.search_backend import SearchBackend
 class SearchPullRequests:
     """Embeds the query when the mode needs it, and asks the backend.
 
-    With `rerank` (the default), it asks `reranked_backend` instead: the same search, and then a
+    With `rerank` (off by default), it asks `reranked_backend` instead: the same search, and then a
     reranker puts the best candidates in a better order. Without a `reranked_backend`, a search
     is never reranked.
     """
@@ -30,7 +30,7 @@ class SearchPullRequests:
         mode: SearchMode = SearchMode.HYBRID,
         filters: SearchFilters = SearchFilters(),  # noqa: B008 (the value is frozen)
         limit: int = 10,
-        rerank: bool = True,
+        rerank: bool = False,
     ) -> list[SearchHit]:
         vector = None
         if mode is not SearchMode.LEXICAL:

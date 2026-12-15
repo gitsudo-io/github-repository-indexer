@@ -93,12 +93,12 @@ def make_use_case() -> SearchPullRequests:
     return SearchPullRequests(inner, EMBEDDER, RerankingSearchBackend(inner, FakeReranker()))
 
 
-def test_the_use_case_reranks_by_default_and_not_when_asked() -> None:
+def test_the_use_case_reranks_only_when_asked() -> None:
     use_case = make_use_case()
     query = "fix login bug cache"
 
-    reranked = asyncio.run(use_case.search(query, mode=SearchMode.LEXICAL))
-    plain = asyncio.run(use_case.search(query, mode=SearchMode.LEXICAL, rerank=False))
+    reranked = asyncio.run(use_case.search(query, mode=SearchMode.LEXICAL, rerank=True))
+    plain = asyncio.run(use_case.search(query, mode=SearchMode.LEXICAL))
 
     assert [hit.pull_request_id for hit in reranked] == [2, 1]
     assert all(hit.rerank_score is not None for hit in reranked)
@@ -107,11 +107,12 @@ def test_the_use_case_reranks_by_default_and_not_when_asked() -> None:
 
 def test_the_use_case_without_a_reranker_never_reranks() -> None:
     inner = InMemorySearchBackend([document(1, "cache")])
-    hits = asyncio.run(SearchPullRequests(inner, EMBEDDER).search("cache", mode=SearchMode.LEXICAL))
+    use_case = SearchPullRequests(inner, EMBEDDER)
+    hits = asyncio.run(use_case.search("cache", mode=SearchMode.LEXICAL, rerank=True))
     assert [hit.rerank_score for hit in hits] == [None]
 
 
-def test_the_endpoint_reranks_by_default() -> None:
+def test_the_endpoint_reranks_only_when_asked() -> None:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
         delivery_store=object(),  # ty: ignore[invalid-argument-type]
@@ -121,11 +122,13 @@ def test_the_endpoint_reranks_by_default() -> None:
     body = {"query": "fix login bug cache", "mode": "lexical"}
 
     default = client.post("/search", json=body).json()["results"]
-    off = client.post("/search", json={**body, "rerank": False}).json()["results"]
-    get = client.get("/search", params={**body, "rerank": "false"}).json()["results"]
+    on = client.post("/search", json={**body, "rerank": True}).json()["results"]
+    get_default = client.get("/search", params=body).json()["results"]
+    get_on = client.get("/search", params={**body, "rerank": "true"}).json()["results"]
 
-    assert [r["id"] for r in default] == [2, 1]
-    assert [r["rerank_score"] for r in default] == [1.0, 0.25]
-    assert sorted(r["id"] for r in off) == [1, 2]
-    assert [r["rerank_score"] for r in off] == [None, None]
-    assert [r["rerank_score"] for r in get] == [None, None]
+    assert sorted(r["id"] for r in default) == [1, 2]
+    assert [r["rerank_score"] for r in default] == [None, None]
+    assert [r["rerank_score"] for r in get_default] == [None, None]
+    assert [r["id"] for r in on] == [2, 1]
+    assert [r["rerank_score"] for r in on] == [1.0, 0.25]
+    assert [r["rerank_score"] for r in get_on] == [1.0, 0.25]

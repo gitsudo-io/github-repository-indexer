@@ -7,9 +7,9 @@ Usage: uv run scripts/search-pull-requests.py "retry logic" ["another query" ...
 Without `--repository`, the search covers all the repositories that the service indexed. Use
 `--repository owner/name` to search one repository.
 
-By default, a reranker puts the best 10 results in a better order (`rerank`). The score that the
-script prints is then the score of the reranker (0 to 1). Use `--no-rerank` for the score of the
-search alone. The first reranked search takes a few seconds, because the model loads.
+With `--rerank`, a reranker puts the best 10 results in a better order. The score that the script
+prints is then the score of the reranker (0 to 1). It is slower: about 2 seconds, and a few more
+for the first search, because the model loads. Without it, the score is the score of the search.
 
 Without `--mode`, each query runs in the `hybrid` mode. Use `--mode all` to run the three modes
 (`hybrid`, `lexical` and `dense`) and compare them. The service must run
@@ -40,10 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", action="append", default=[], help="can be repeated")
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument(
-        "--rerank",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="rerank the best results (default: on)",
+        "--rerank", action="store_true", help="rerank the best results (slower; default: off)"
     )
     parser.add_argument(
         "--url", default=f"http://127.0.0.1:{os.environ.get('INDEXER_PORT', '8080')}"

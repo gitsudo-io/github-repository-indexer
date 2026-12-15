@@ -1,5 +1,6 @@
 """Tests of the backfill: the synthetic delivery, the GitHub client and the use case."""
 
+import argparse
 import asyncio
 import json
 from collections.abc import Callable, Generator
@@ -9,7 +10,7 @@ import httpx2
 import pytest
 from fakes import FakeGitHubClient, InMemoryDeliveryStore, InMemoryPullRequestProjection
 from payloads import rest_pull_request
-from postgres_support import apply_migrations, fresh_database, needs_postgres
+from postgres_support import apply_migrations, fresh_database, load_script, needs_postgres
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.delivery_store_postgres_adapter import (
@@ -227,3 +228,43 @@ def test_in_postgres_a_rerun_keeps_one_event_and_the_job_reads_it(url: str) -> N
     assert [action for _, action in events] == ["backfill"]  # one event, not two
     assert jobs == 2  # a rerun adds a job. The job does not embed it again: the hash is the same.
     assert title == "Old one"
+
+
+# ---- the repository argument of the script ----
+
+backfill_script = load_script("backfill-pull-requests.py")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "yaml-schema/yaml-schema",
+        "github.com/yaml-schema/yaml-schema",
+        "https://github.com/yaml-schema/yaml-schema",
+        "http://github.com/yaml-schema/yaml-schema",
+        "HTTPS://GitHub.com/yaml-schema/yaml-schema",
+        "https://www.github.com/yaml-schema/yaml-schema",
+        "https://github.com/yaml-schema/yaml-schema/",
+        "https://github.com/yaml-schema/yaml-schema.git",
+    ],
+)
+def test_the_script_reads_a_repository_or_a_github_url(value: str) -> None:
+    assert backfill_script.repository_name(value) == ("yaml-schema", "yaml-schema")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "yaml-schema",
+        "",
+        "https://github.com/yaml-schema",
+        "https://github.com/yaml-schema/yaml-schema/pull/3",
+        "a/b/c",
+        "https://gitlab.com/yaml-schema/yaml-schema",
+        "gitlab.com/yaml-schema/yaml-schema",
+        "example.com/yaml-schema",
+    ],
+)
+def test_the_script_rejects_what_is_not_a_github_repository(value: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        backfill_script.repository_name(value)
