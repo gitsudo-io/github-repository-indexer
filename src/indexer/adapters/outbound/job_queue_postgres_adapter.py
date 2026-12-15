@@ -1,8 +1,10 @@
 """`JobQueue` adapter that keeps the jobs in the `jobs` table of Postgres."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
+from typing import Any
 
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from indexer.domain.job import Job
@@ -10,7 +12,9 @@ from indexer.domain.job import Job
 CLAIM_LOCK = 7_000_006
 """The key of the advisory lock that makes the claims one at a time (see `claim`)."""
 
-INSERT_JOB = "INSERT INTO jobs (key, delivery_id) VALUES (%s, %s) RETURNING id"
+INSERT_JOB = (
+    "INSERT INTO jobs (kind, key, delivery_id, payload) VALUES (%s, %s, %s, %s) RETURNING id"
+)
 
 FAIL_EXHAUSTED = """
 UPDATE jobs SET status = 'failed', lease_until = NULL
@@ -19,19 +23,19 @@ WHERE status = 'running' AND lease_until <= now() AND attempts >= %s
 
 CLAIM = """
 WITH busy AS (
-    SELECT DISTINCT key FROM jobs WHERE status = 'running' AND lease_until > now()
+    SELECT DISTINCT kind, key FROM jobs WHERE status = 'running' AND lease_until > now()
 ), ready AS (
-    SELECT id, key FROM jobs
+    SELECT id, kind, key FROM jobs
     WHERE (status = 'pending' AND run_after <= now())
        OR (status = 'running' AND lease_until <= now())
 ), chosen AS (
-    SELECT key FROM ready
-    WHERE key NOT IN (SELECT key FROM busy)
-    GROUP BY key ORDER BY min(id) LIMIT %s
+    SELECT kind, key FROM ready
+    WHERE (kind, key) NOT IN (SELECT kind, key FROM busy)
+    GROUP BY kind, key ORDER BY min(id) LIMIT %s
 )
 UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_until = now() + %s
-WHERE id IN (SELECT id FROM ready WHERE key IN (SELECT key FROM chosen))
-RETURNING id, key, delivery_id, attempts
+WHERE id IN (SELECT id FROM ready WHERE (kind, key) IN (SELECT kind, key FROM chosen))
+RETURNING id, kind, key, delivery_id, payload, attempts
 """
 
 COMPLETE = (
@@ -54,9 +58,17 @@ class JobQueuePostgresAdapter:
         self._pool = pool
         self._max_attempts = max_attempts
 
-    def enqueue(self, key: int, delivery_id: str) -> int:
+    def enqueue(
+        self,
+        kind: str,
+        key: int,
+        *,
+        delivery_id: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> int:
+        params = (kind, key, delivery_id, None if payload is None else Jsonb(dict(payload)))
         with self._pool.connection() as connection:
-            row = connection.execute(INSERT_JOB, (key, delivery_id)).fetchone()
+            row = connection.execute(INSERT_JOB, params).fetchone()
         assert row is not None
         return row[0]
 

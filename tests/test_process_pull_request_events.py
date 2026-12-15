@@ -13,7 +13,7 @@ from fakes import (
 from payloads import pr_payload
 
 from indexer.domain.delivery import Delivery
-from indexer.domain.job import Job
+from indexer.domain.job import PULL_REQUEST_JOB, Job
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 
@@ -63,7 +63,7 @@ class Setup:
         self._next_job += 1
         if key is None:
             key = payload["pull_request"]["id"] if isinstance(payload, dict) else 1
-        return Job(id=self._next_job, key=key, delivery_id=delivery_id, attempts=1)
+        return Job(self._next_job, PULL_REQUEST_JOB, key, delivery_id, None, 1)
 
     def process(self, *jobs: Job):
         return asyncio.run(self.use_case.process(jobs))
@@ -147,7 +147,7 @@ def test_a_failing_projection_fails_only_its_pull_request() -> None:
 def test_a_missing_or_unreadable_event_is_done_because_a_new_try_would_not_help() -> None:
     setup = Setup()
     unreadable = setup.job(b"not json", "d-1", key=1)
-    missing = Job(id=50, key=2, delivery_id="not-saved", attempts=1)
+    missing = Job(50, PULL_REQUEST_JOB, 2, "not-saved", None, 1)
 
     result = setup.process(unreadable, missing)
 

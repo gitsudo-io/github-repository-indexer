@@ -11,6 +11,7 @@ from psycopg_pool import ConnectionPool
 from indexer.adapters.outbound.job_queue_postgres_adapter import JobQueuePostgresAdapter
 from indexer.ports.job_queue import JobQueue
 
+KIND = "pull_request"
 LEASE = timedelta(minutes=5)
 NOW = timedelta(0)
 
@@ -47,9 +48,9 @@ def test_an_empty_queue_gives_no_jobs(queue: JobQueue) -> None:
 
 
 def test_a_claim_takes_all_the_jobs_of_a_key_in_order(queue: JobQueue) -> None:
-    first = queue.enqueue(key=1, delivery_id="d-1")
-    other = queue.enqueue(key=2, delivery_id="d-2")
-    second = queue.enqueue(key=1, delivery_id="d-3")
+    first = queue.enqueue(KIND, key=1, delivery_id="d-1")
+    other = queue.enqueue(KIND, key=2, delivery_id="d-2")
+    second = queue.enqueue(KIND, key=1, delivery_id="d-3")
 
     jobs = queue.claim(max_keys=1, lease=LEASE)
 
@@ -62,7 +63,7 @@ def test_a_claim_takes_all_the_jobs_of_a_key_in_order(queue: JobQueue) -> None:
 
 def test_a_claim_takes_up_to_max_keys_keys_with_the_oldest_jobs_first(queue: JobQueue) -> None:
     for key in (3, 1, 2):
-        queue.enqueue(key=key, delivery_id=f"d-{key}")
+        queue.enqueue(KIND, key=key, delivery_id=f"d-{key}")
 
     jobs = queue.claim(max_keys=2, lease=LEASE)
 
@@ -71,17 +72,17 @@ def test_a_claim_takes_up_to_max_keys_keys_with_the_oldest_jobs_first(queue: Job
 
 
 def test_a_running_key_is_not_given_again(queue: JobQueue) -> None:
-    queue.enqueue(key=1, delivery_id="d-1")
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=LEASE)
-    queue.enqueue(key=1, delivery_id="d-2")
+    queue.enqueue(KIND, key=1, delivery_id="d-2")
 
     assert queue.claim(max_keys=1, lease=LEASE) == []
 
 
 def test_a_job_that_arrives_while_its_key_runs_waits_for_the_next_claim(queue: JobQueue) -> None:
-    first = queue.enqueue(key=1, delivery_id="d-1")
+    first = queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=LEASE)
-    late = queue.enqueue(key=1, delivery_id="d-2")
+    late = queue.enqueue(KIND, key=1, delivery_id="d-2")
 
     queue.complete([first])
 
@@ -89,7 +90,7 @@ def test_a_job_that_arrives_while_its_key_runs_waits_for_the_next_claim(queue: J
 
 
 def test_a_completed_job_does_not_come_back(queue: JobQueue) -> None:
-    job_id = queue.enqueue(key=1, delivery_id="d-1")
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=LEASE)
 
     queue.complete([job_id])
@@ -98,7 +99,7 @@ def test_a_completed_job_does_not_come_back(queue: JobQueue) -> None:
 
 
 def test_a_released_job_runs_again_with_one_more_attempt(queue: JobQueue) -> None:
-    job_id = queue.enqueue(key=1, delivery_id="d-1")
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=LEASE)
 
     queue.release([job_id], delay=NOW)
@@ -108,7 +109,7 @@ def test_a_released_job_runs_again_with_one_more_attempt(queue: JobQueue) -> Non
 
 
 def test_a_released_job_waits_for_its_delay(queue: JobQueue) -> None:
-    job_id = queue.enqueue(key=1, delivery_id="d-1")
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=LEASE)
 
     queue.release([job_id], delay=timedelta(hours=1))
@@ -118,7 +119,7 @@ def test_a_released_job_waits_for_its_delay(queue: JobQueue) -> None:
 
 def test_a_job_fails_after_its_last_attempt(make_queue: QueueFactory) -> None:
     queue = make_queue(2)
-    job_id = queue.enqueue(key=1, delivery_id="d-1")
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     for _ in range(2):
         assert ids(queue.claim(max_keys=1, lease=LEASE)) == [job_id]
         queue.release([job_id], delay=NOW)
@@ -128,17 +129,17 @@ def test_a_job_fails_after_its_last_attempt(make_queue: QueueFactory) -> None:
 
 def test_a_failed_job_does_not_block_later_jobs_of_its_key(make_queue: QueueFactory) -> None:
     queue = make_queue(1)
-    job_id = queue.enqueue(key=1, delivery_id="d-1")
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=LEASE)
     queue.release([job_id], delay=NOW)
 
-    later = queue.enqueue(key=1, delivery_id="d-2")
+    later = queue.enqueue(KIND, key=1, delivery_id="d-2")
 
     assert ids(queue.claim(max_keys=1, lease=LEASE)) == [later]
 
 
 def test_a_job_whose_lease_ended_is_given_again(queue: JobQueue) -> None:
-    job_id = queue.enqueue(key=1, delivery_id="d-1")
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=NOW)
 
     jobs = queue.claim(max_keys=1, lease=LEASE)
@@ -148,7 +149,36 @@ def test_a_job_whose_lease_ended_is_given_again(queue: JobQueue) -> None:
 
 def test_a_job_whose_lease_ended_after_its_last_attempt_fails(make_queue: QueueFactory) -> None:
     queue = make_queue(1)
-    queue.enqueue(key=1, delivery_id="d-1")
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
     queue.claim(max_keys=1, lease=NOW)
 
     assert queue.claim(max_keys=1, lease=LEASE) == []
+
+
+def test_the_same_number_in_two_kinds_is_two_keys(queue: JobQueue) -> None:
+    pull_request = queue.enqueue("pull_request", key=1, delivery_id="d-1")
+    queue.claim(max_keys=1, lease=LEASE)
+    repository = queue.enqueue("repository", key=1, delivery_id="d-2")
+
+    assert ids(queue.claim(max_keys=10, lease=LEASE)) == [repository]
+    assert pull_request not in ids(queue.claim(max_keys=10, lease=LEASE))
+
+
+def test_a_job_keeps_its_kind_its_delivery_and_its_payload(queue: JobQueue) -> None:
+    queue.enqueue("pull_request", key=1, delivery_id="d-1")
+    queue.enqueue("backfill", key=2, payload={"repository": "o/r", "page": 3})
+
+    first, second = queue.claim(max_keys=10, lease=LEASE)
+
+    assert (first.kind, first.key, first.delivery_id, first.payload) == (
+        "pull_request",
+        1,
+        "d-1",
+        None,
+    )
+    assert (second.kind, second.key, second.delivery_id, second.payload) == (
+        "backfill",
+        2,
+        None,
+        {"repository": "o/r", "page": 3},
+    )

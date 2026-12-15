@@ -99,9 +99,6 @@ def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_
         assert isinstance(app.state.job_runner, JobRunnerPykkaAdapter)
         assert client.post("/webhooks/github", content=body, headers=headers).status_code == 202
         with psycopg.connect(database_url, autocommit=True) as conn:
-            conn.execute(
-                "INSERT INTO jobs (key, delivery_id) VALUES (5, 'd-1')"
-            )  # until the webhook does it
 
             def indexed() -> bool:
                 return conn.execute("SELECT count(*) FROM pull_request_search").fetchone() == (1,)
@@ -111,6 +108,9 @@ def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_
 
             wait_until(indexed)
             wait_until(job_done)  # the worker saves the row first, and completes the job after
+            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs").fetchall()
+
+    assert jobs == [("pull_request", 5, "d-1")]  # the webhook made the job, not the test
 
 
 @needs_postgres

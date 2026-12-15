@@ -277,8 +277,10 @@ def test_a_deferred_check_fails_at_the_commit_if_the_label_is_not_made_again(
 def test_jobs_has_the_expected_columns(conn: psycopg.Connection) -> None:
     assert columns(conn, "jobs") == {
         "id": ("bigint", "NO"),
+        "kind": ("text", "NO"),
         "key": ("bigint", "NO"),
-        "delivery_id": ("text", "NO"),
+        "delivery_id": ("text", "YES"),
+        "payload": ("jsonb", "YES"),
         "status": ("text", "NO"),
         "attempts": ("integer", "NO"),
         "run_after": ("timestamp with time zone", "NO"),
@@ -289,7 +291,7 @@ def test_jobs_has_the_expected_columns(conn: psycopg.Connection) -> None:
 
 def test_a_new_job_is_pending_with_no_attempts(conn: psycopg.Connection) -> None:
     row = conn.execute(
-        "INSERT INTO jobs (key, delivery_id) VALUES (1, 'd-1') RETURNING status, attempts"
+        "INSERT INTO jobs (kind, key) VALUES ('pull_request', 1) RETURNING status, attempts"
     ).fetchone()
 
     assert row == ("pending", 0)
@@ -297,4 +299,4 @@ def test_a_new_job_is_pending_with_no_attempts(conn: psycopg.Connection) -> None
 
 def test_a_job_rejects_another_status(conn: psycopg.Connection) -> None:
     with pytest.raises(psycopg.errors.CheckViolation):
-        conn.execute("INSERT INTO jobs (key, delivery_id, status) VALUES (1, 'd-1', 'lost')")
+        conn.execute("INSERT INTO jobs (kind, key, status) VALUES ('pull_request', 1, 'lost')")

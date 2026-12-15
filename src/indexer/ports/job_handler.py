@@ -1,6 +1,6 @@
 """The `JobHandler` port: the work that a runner does for a batch of jobs."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
@@ -20,10 +20,13 @@ class JobHandler(Protocol):
         ...
 
 
-JobHandlerFactory = Callable[[], AbstractAsyncContextManager[JobHandler]]
-"""Makes a handler inside the event loop of the worker thread that will use it.
+JobHandlers = Mapping[str, JobHandler]
+"""The handler of each kind of job. A batch has the jobs of one kind at a time."""
+
+JobHandlerFactory = Callable[[], AbstractAsyncContextManager[JobHandlers]]
+"""Makes the handlers inside the event loop of the worker thread that will use them.
 
 A handler can hold things that belong to one event loop (for example, a connection pool). So each
-worker thread makes its own handler: it enters the context when the worker starts, and leaves
+worker thread makes its own handlers: it enters the context when the worker starts, and leaves
 it when the worker stops.
 """

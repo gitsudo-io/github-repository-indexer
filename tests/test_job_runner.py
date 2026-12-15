@@ -13,9 +13,10 @@ from fakes import InlineJobRunner, InMemoryJobQueue
 
 from indexer.adapters.outbound.job_runner_pykka_adapter import JobRunnerPykkaAdapter
 from indexer.domain.job import BatchResult, Job
-from indexer.ports.job_handler import JobHandler, JobHandlerFactory
+from indexer.ports.job_handler import JobHandler, JobHandlerFactory, JobHandlers
 from indexer.ports.job_runner import JobRunnerSettings
 
+KIND = "pull_request"
 FAST = JobRunnerSettings(
     workers=2,
     debounce=timedelta(milliseconds=20),
@@ -59,8 +60,8 @@ class RecordingHandler:
 
 def factory_of(handler: JobHandler) -> JobHandlerFactory:
     @asynccontextmanager
-    async def make() -> AsyncGenerator[JobHandler]:
-        yield handler
+    async def make() -> AsyncGenerator[JobHandlers]:
+        yield {KIND: handler}
 
     return make
 
@@ -109,7 +110,7 @@ def test_notify_runs_the_waiting_jobs(
     handler = RecordingHandler()
     runner = start(runners, queue, handler)
     for key in (1, 2, 3):
-        queue.enqueue(key, f"d-{key}")
+        queue.enqueue(KIND, key, delivery_id=f"d-{key}")
 
     runner.notify()
 
@@ -120,7 +121,7 @@ def test_jobs_that_nobody_announced_are_found_by_the_poll(
     queue: InMemoryJobQueue, runners: list[JobRunnerPykkaAdapter]
 ) -> None:
     start(runners, queue, RecordingHandler())
-    queue.enqueue(1, "d-1")
+    queue.enqueue(KIND, 1, delivery_id="d-1")
 
     wait_until(lambda: all_done(queue, 1))
 
@@ -137,7 +138,7 @@ def test_the_debounce_makes_one_batch_of_a_burst_for_one_key(
     )
     runner = start(runners, queue, handler, settings)
     for number in range(3):
-        queue.enqueue(1, f"d-{number}")
+        queue.enqueue(KIND, 1, delivery_id=f"d-{number}")
         runner.notify()
 
     wait_until(lambda: all_done(queue, 3))
@@ -157,7 +158,7 @@ def test_a_key_is_never_run_twice_at_once_and_always_on_the_same_worker(
     )
     runner = start(runners, queue, handler, settings)
     for number in range(40):
-        queue.enqueue(number % 4, f"d-{number}")
+        queue.enqueue(KIND, number % 4, delivery_id=f"d-{number}")
         runner.notify()
         time.sleep(0.002)
 
@@ -173,7 +174,7 @@ def test_a_failed_batch_is_released_and_run_again(
 ) -> None:
     handler = RecordingHandler(fail_first=how)
     runner = start(runners, queue, handler)
-    queue.enqueue(1, "d-1")
+    queue.enqueue(KIND, 1, delivery_id="d-1")
 
     runner.notify()
 
@@ -188,7 +189,7 @@ def test_stop_is_safe_to_call_twice_and_notify_after_it_does_nothing(
 
     runner.stop()
     runner.stop()
-    queue.enqueue(1, "d-1")
+    queue.enqueue(KIND, 1, delivery_id="d-1")
     runner.notify()
 
     time.sleep(0.2)
@@ -199,11 +200,25 @@ def test_the_inline_runner_runs_the_waiting_jobs_when_it_is_notified(
     queue: InMemoryJobQueue,
 ) -> None:
     handler = RecordingHandler()
-    runner = InlineJobRunner(queue, handler)
-    queue.enqueue(1, "d-1")
-    queue.enqueue(2, "d-2")
+    runner = InlineJobRunner(queue, {KIND: handler})
+    queue.enqueue(KIND, 1, delivery_id="d-1")
+    queue.enqueue(KIND, 2, delivery_id="d-2")
 
     runner.notify()
 
     assert all_done(queue, 2)
     assert handler.batches == [[1, 2]]
+
+
+def test_a_job_of_a_kind_with_no_handler_fails_and_does_not_stop_the_others(
+    queue: InMemoryJobQueue, runners: list[JobRunnerPykkaAdapter]
+) -> None:
+    handler = RecordingHandler()
+    runner = start(runners, queue, handler)
+    unknown = queue.enqueue("unknown", 1, delivery_id="d-1")
+    known = queue.enqueue(KIND, 2, delivery_id="d-2")
+
+    runner.notify()
+
+    wait_until(lambda: queue.statuses()[known] == "done")
+    assert queue.statuses()[unknown] in ("pending", "failed")

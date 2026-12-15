@@ -1,8 +1,8 @@
 """The `JobQueue` port: the jobs that the worker must run (see ADR 0007 and ADR 0008)."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from indexer.domain.job import Job
 
@@ -17,12 +17,24 @@ class JobQueue(Protocol):
     An adapter matches this port by its shape: it does not need to inherit from it.
     """
 
-    def enqueue(self, key: int, delivery_id: str) -> int:
-        """Add a pending job and return its ID. The job can run at once."""
+    def enqueue(
+        self,
+        kind: str,
+        key: int,
+        *,
+        delivery_id: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> int:
+        """Add a pending job and return its ID. The job can run at once.
+
+        The `kind` says what to do, and the `key` says to what (for example, a pull request ID).
+        """
         ...
 
     def claim(self, max_keys: int, lease: timedelta) -> list[Job]:
         """Take the pending jobs of up to `max_keys` different keys, and mark them as running.
+
+        A key is a `kind` and a `key` together: the same number in two kinds is two keys.
 
         - A key is taken only if none of its jobs is running. Two callers never get the same key,
           also when they run in different processes.

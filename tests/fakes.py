@@ -4,9 +4,10 @@ import asyncio
 import hashlib
 import math
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from indexer.domain.delivery import Delivery
 from indexer.domain.job import BatchResult, Job
@@ -134,8 +135,10 @@ class InMemoryPullRequestSearchIndex:
 @dataclass
 class _JobRow:
     id: int
+    kind: str
     key: int
-    delivery_id: str
+    delivery_id: str | None
+    payload: dict[str, Any] | None
     status: str = "pending"  # pending, running, done or failed
     attempts: int = 0
     run_after: datetime | None = None
@@ -155,9 +158,22 @@ class InMemoryJobQueue:
         with self._lock:
             return {row.id: row.status for row in self._rows.values()}
 
-    def enqueue(self, key: int, delivery_id: str) -> int:
+    def enqueue(
+        self,
+        kind: str,
+        key: int,
+        *,
+        delivery_id: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> int:
         with self._lock:
-            row = _JobRow(id=len(self._rows) + 1, key=key, delivery_id=delivery_id)
+            row = _JobRow(
+                id=len(self._rows) + 1,
+                kind=kind,
+                key=key,
+                delivery_id=delivery_id,
+                payload=None if payload is None else dict(payload),
+            )
             row.run_after = datetime.now(UTC)
             self._rows[row.id] = row
             return row.id
@@ -172,26 +188,29 @@ class InMemoryJobQueue:
             if self._lease_ended(row, now) and row.attempts >= self._max_attempts:
                 row.status = "failed"
         busy = {
-            row.key
+            (row.kind, row.key)
             for row in self._rows.values()
             if row.status == "running" and not self._lease_ended(row, now)
         }
         ready = [
             row
             for row in self._rows.values()
-            if row.key not in busy
+            if (row.kind, row.key) not in busy
             and (
                 (row.status == "pending" and row.run_after is not None and row.run_after <= now)
                 or self._lease_ended(row, now)
             )
         ]
-        keys = list(dict.fromkeys(row.key for row in ready))[:max_keys]
-        claimed = [row for row in ready if row.key in keys]
+        keys = list(dict.fromkeys((row.kind, row.key) for row in ready))[:max_keys]
+        claimed = [row for row in ready if (row.kind, row.key) in keys]
         for row in claimed:
             row.status = "running"
             row.attempts += 1
             row.lease_until = now + lease
-        return [Job(row.id, row.key, row.delivery_id, row.attempts) for row in claimed]
+        return [
+            Job(row.id, row.kind, row.key, row.delivery_id, row.payload, row.attempts)
+            for row in claimed
+        ]
 
     def complete(self, job_ids: Sequence[int]) -> None:
         with self._lock:
@@ -222,10 +241,13 @@ class InlineJobRunner:
     """A `JobRunner` with no threads: `notify` runs all the waiting jobs, in the caller's thread."""
 
     def __init__(
-        self, queue: JobQueue, handler: JobHandler, settings: JobRunnerSettings | None = None
+        self,
+        queue: JobQueue,
+        handlers: Mapping[str, JobHandler],
+        settings: JobRunnerSettings | None = None,
     ) -> None:
         self._queue = queue
-        self._handler = handler
+        self._handlers = handlers
         self._settings = settings or JobRunnerSettings()
 
     def start(self) -> None:
@@ -236,9 +258,15 @@ class InlineJobRunner:
 
     def notify(self) -> None:
         while jobs := self._queue.claim(self._settings.max_keys, self._settings.lease):
-            try:
-                result = asyncio.run(self._handler.process(jobs))
-            except Exception:
-                result = BatchResult(done=(), failed=tuple(job.id for job in jobs))
-            self._queue.complete(result.done)
-            self._queue.release(result.failed, self._settings.retry_delay)
+            done: list[int] = []
+            failed: list[int] = []
+            for kind in dict.fromkeys(job.kind for job in jobs):
+                kind_jobs = [job for job in jobs if job.kind == kind]
+                try:
+                    result = asyncio.run(self._handlers[kind].process(kind_jobs))
+                except Exception:
+                    result = BatchResult(done=(), failed=tuple(job.id for job in kind_jobs))
+                done += result.done
+                failed += result.failed
+            self._queue.complete(done)
+            self._queue.release(failed, self._settings.retry_delay)

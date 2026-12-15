@@ -6,6 +6,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.domain.delivery import Delivery
+from indexer.domain.job import PULL_REQUEST_JOB
 
 INSERT = """
 INSERT INTO webhook_events (delivery_id, target_id, event, action, headers, body, payload)
@@ -13,7 +14,7 @@ VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (delivery_id) DO NOTHING
 """
 
-INSERT_JOB = "INSERT INTO jobs (key, delivery_id) VALUES (%s, %s)"
+INSERT_JOB = "INSERT INTO jobs (kind, key, delivery_id) VALUES (%s, %s, %s)"
 
 
 class DeliveryStorePostgresAdapter:
@@ -36,7 +37,7 @@ class DeliveryStorePostgresAdapter:
         """Save the event and a job for it in one transaction: both rows, or none."""
         async with self._pool.connection() as connection, connection.transaction():
             await connection.execute(INSERT, event_params(delivery))
-            await connection.execute(INSERT_JOB, (job_key, delivery.delivery_id))
+            await connection.execute(INSERT_JOB, (PULL_REQUEST_JOB, job_key, delivery.delivery_id))
         return [f"postgres:webhook_events/{delivery.delivery_id}", "postgres:jobs"]
 
 

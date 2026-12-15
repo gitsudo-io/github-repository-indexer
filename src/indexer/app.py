@@ -30,12 +30,13 @@ from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import
     PullRequestSearchIndexPostgresAdapter,
 )
 from indexer.config import Settings, get_settings
+from indexer.domain.job import PULL_REQUEST_JOB
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
 from indexer.logs import configure_logging
 from indexer.ports.delivery_store import DeliveryStore, DeliveryStoreWithJobs
 from indexer.ports.embedder import Embedder
-from indexer.ports.job_handler import JobHandler
+from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
 from indexer.services.delivery_projector import DeliveryProjector
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
@@ -138,22 +139,24 @@ def make_job_runner(
     url = settings.database_url.get_secret_value()
 
     @asynccontextmanager
-    async def make_handler() -> AsyncGenerator[JobHandler]:
+    async def make_handlers() -> AsyncGenerator[JobHandlers]:
         pool = AsyncConnectionPool(url, open=False, min_size=1, max_size=2)
         await pool.open()
         try:
-            yield ProcessPullRequestEvents(
-                DeliveryReaderPostgresAdapter(pool),
-                PullRequestProjectionPostgresAdapter(pool),
-                PullRequestSearchIndexPostgresAdapter(pool),
-                embedder,
-            )
+            yield {
+                PULL_REQUEST_JOB: ProcessPullRequestEvents(
+                    DeliveryReaderPostgresAdapter(pool),
+                    PullRequestProjectionPostgresAdapter(pool),
+                    PullRequestSearchIndexPostgresAdapter(pool),
+                    embedder,
+                )
+            }
         finally:
             await pool.close()
 
     return JobRunnerPykkaAdapter(
         JobQueuePostgresAdapter(queue_pool),
-        make_handler,
+        make_handlers,
         JobRunnerSettings(
             workers=settings.job_workers,
             max_keys=settings.job_max_keys,

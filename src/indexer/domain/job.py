@@ -2,21 +2,28 @@
 
 import json
 from dataclasses import dataclass
+from typing import Any
 
 from indexer.domain.delivery import Delivery
+
+PULL_REQUEST_JOB = "pull_request"
+"""The kind of a job that projects and indexes a pull request. Its key is the pull request ID."""
 
 
 @dataclass(frozen=True, slots=True)
 class Job:
-    """A claimed job. It says which delivery to process, and for which key.
+    """A claimed job: what to do (`kind`), to what (`key`), and the data it needs.
 
-    `key` is the ID of the pull request. Jobs with the same key never run at the same time.
-    `attempts` counts the claims of this job, including the current one.
+    Jobs with the same `kind` and `key` never run at the same time. A job has the `delivery_id`
+    of its event, or a `payload`, or both. `attempts` counts the claims of this job, including
+    the current one.
     """
 
     id: int
+    kind: str
     key: int
-    delivery_id: str
+    delivery_id: str | None
+    payload: dict[str, Any] | None
     attempts: int
 
 

@@ -11,7 +11,7 @@ We already have Postgres as the event store (see [0004](0004-postgres-for-event-
 
 ## Decision
 
-- **A `jobs` table in Postgres is the queue.** A job has a `key`, the `delivery_id` of its event, a status (`pending`, `running`, `done`, `failed`), a count of attempts, a time to run after, and a lease time.
+- **A `jobs` table in Postgres is the queue.** The table is not only for pull requests. A job has a `kind` (what to do) and a `key` (the ID of the thing it works on). It has the `delivery_id` of its event, or a `payload` for a job with no event. It has a status (`pending`, `running`, `done`, `failed`), a count of attempts, a time to run after, and a lease time. The kind `pull_request` is the only one now, and the runner has one handler for each kind.
 - **Save the event and the job in one transaction.** A `pull_request` delivery makes one row in `webhook_events` and one row in `jobs`, or neither. Other events are saved and get no job.
 - **The job does the projection and the indexing.** The job updates the owner, repository, label and pull request tables, and then updates `pull_request_search`. The webhook request does neither. It answers `202` after it saves the event and the job.
 - **This replaces rule 6 of 0006 only.** The other rules of 0006 stay: verify the signature first, save the delivery before anything else, and never lose the payload. A failing job never changes the answer to GitHub, because the event is safe in `webhook_events`.

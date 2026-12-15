@@ -88,6 +88,9 @@ class ProcessPullRequestEvents:
             await self._projection.apply(newest)
 
     async def _read(self, job: Job) -> PullRequestSnapshot | None:
+        if job.delivery_id is None:
+            logger.warning("Job %s: it has no delivery", job.id)
+            return None
         delivery = await self._deliveries.get(job.delivery_id)
         if delivery is None:
             logger.warning("Job %s: delivery %s is not in the store", job.id, job.delivery_id)

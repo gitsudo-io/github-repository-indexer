@@ -26,7 +26,9 @@ class DeliveryStoreWithJobs(DeliveryStore, Protocol):
     """A store that can save a delivery and a job for it in one transaction (see ADR 0007)."""
 
     async def save_with_job(self, delivery: Delivery, job_key: int) -> list[str]:
-        """Save the delivery and a pending job with this key, or neither. Return the locations.
+        """Save the delivery and a pending `pull_request` job with this key, or neither.
+
+        It returns the locations.
 
         A redelivery makes one more job. This is harmless: the job reads the saved event, and
         the projection ignores an event that is older than the data.

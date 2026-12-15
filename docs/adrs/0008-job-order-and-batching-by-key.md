@@ -11,7 +11,7 @@ Webhooks arrive in parallel and in any order. A pull request can get two events 
 
 The jobs table gives the exclusion, and the projection guard gives the order. A worker never depends on the order in which jobs reach it.
 
-- **Key.** The `key` of a job is the ID of the pull request. A repository-level event, if we project one, uses the ID of the repository.
+- **Key.** A key is a `kind` and a `key` together. For the kind `pull_request`, the `key` is the ID of the pull request. The same number in two kinds is two keys, so the IDs of two kinds never block each other.
 - **One key, one worker.** A claim takes a key only if no job with that key is `running`. The claims run one at a time: each claim first takes a Postgres advisory lock (`pg_advisory_xact_lock`) for the length of its transaction. `FOR UPDATE SKIP LOCKED` alone is not enough, because it locks rows and not keys: two claims could lock different jobs of one key, and both would take the key. The exclusion that lasts while a job runs comes from the `running` status and the lease in the table, not from the lock. Two processes never work on one key at the same time.
 - **Per-key batch.** A claim takes all the pending jobs of each key it chooses, and sets them to `running` with a lease.
 - **Newest event only.** For each key, the worker projects the newest event (by the `updated_at` of the pull request, then `received_at`). The older events in the batch change nothing, because of the guard in 0003. A rebuild from all events gives the same rows.
