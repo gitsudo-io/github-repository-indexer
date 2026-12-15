@@ -1,6 +1,6 @@
 # 0010. Reranking is an option of the search, and it is off by default
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
