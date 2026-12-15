@@ -757,7 +757,7 @@ A reranker reads a query and a document together, and gives a score from 0 to 1.
 
 ### 10.10 Find the pull requests that are related to one pull request
 
-`FindRelatedPullRequests` (stage 4.2 and 4.3) finds the pull requests that are like a given one. There is no HTTP route yet. Use the script, which reads the database directly (the service does not need to run):
+`FindRelatedPullRequests` (stage 4.2 and 4.3) finds the pull requests that are like a given one. The route is `GET /find-related/{owner}/{repository}/{number}` (below). The script reads the database directly (the service does not need to run):
 
 ```sh
 uv run --extra embedding scripts/find-related.py gitsudo-io/github-repository-indexer#28
@@ -769,3 +769,15 @@ uv run scripts/find-related.py owner/name#7 --no-rerank   # search order only, n
 - The service reranks the best `--candidates` (50 by default) with the reranker. The reranker reads the title and the first 800 characters of the body of the source and of each candidate. The script prints the order of the search, and then the order of the reranker.
 - By default only the repository of the pull request is searched. `--any-repository` searches all the indexed repositories. `--state` limits the candidates to open or closed pull requests.
 - The time is about 0.1 second for the search. The reranker takes 10 to 20 seconds for 50 candidates on a laptop, and the first run also loads the model. Use fewer candidates (for example `--candidates 20`) when the speed matters.
+
+The route:
+
+```sh
+curl 'localhost:8080/find-related/gitsudo-io/github-repository-indexer/28?limit=5'
+curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true&rerank=false'
+```
+
+- Query fields: `limit` (1 to 50, default 10), `candidates` (1 to 50, default 20: the number of candidates that the reranker reads), `state` (`open` or `closed`), `any_repository` (default false) and `rerank` (default true).
+- The answer has the same fields as `/search` (`score`, `rerank_score`, `url`, `snippet`). With `rerank`, the results are in the order of `rerank_score`. It takes a few seconds, and the first call loads the model (about 12 seconds in all on a laptop). With `rerank=false` it takes about 0.1 second.
+- 404 when the pull request is not indexed. 503 when the service has no database.
+- The route has its own reranker, with the task "related pull request". `/search` has another one, with the task "search query". So after a call to each, two models are in memory.
