@@ -14,6 +14,11 @@ MAX_BODY_CHARS = 800
 """The reranker reads the title and this many characters of the body. A longer text is slow."""
 
 
+def hit_text(hit: SearchHit) -> str:
+    """The text that a reranker reads for a hit: the title and the start of the body."""
+    return f"{hit.title}\n\n{hit.body[:MAX_BODY_CHARS]}".strip()
+
+
 class RerankingSearchBackend:
     """Asks the inner backend for candidates, and sorts them with a `Reranker`.
 
@@ -41,13 +46,17 @@ class RerankingSearchBackend:
         hits = await self._backend.search(
             query, vector, mode=mode, filters=filters, limit=max(limit, self._candidates)
         )
-        scores = await self._reranker.score(query, [self._text(hit) for hit in hits])
+        scores = await self._reranker.score(query, [hit_text(hit) for hit in hits])
         reranked = [
             replace(hit, rerank_score=score) for hit, score in zip(hits, scores, strict=True)
         ]
         reranked.sort(key=lambda hit: (-(hit.rerank_score or 0.0), hit.pull_request_id))
         return reranked[:limit]
 
-    @staticmethod
-    def _text(hit: SearchHit) -> str:
-        return f"{hit.title}\n\n{hit.body[:MAX_BODY_CHARS]}".strip()
+    async def get(self, repository: str, number: int) -> SearchHit | None:
+        return await self._backend.get(repository, number)
+
+    async def similar(
+        self, pull_request_id: int, *, filters: SearchFilters, limit: int
+    ) -> list[SearchHit]:
+        return await self._backend.similar(pull_request_id, filters=filters, limit=limit)

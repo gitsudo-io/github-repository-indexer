@@ -389,6 +389,60 @@ class InMemorySearchBackend:
             for id_ in ordered
         ]
 
+    async def get(self, repository: str, number: int) -> SearchHit | None:
+        for d in self.documents:
+            if d.repository == repository and d.number == number:
+                return self._hit(d, 0.0)
+        return None
+
+    async def similar(
+        self, pull_request_id: int, *, filters: SearchFilters, limit: int
+    ) -> list[SearchHit]:
+        source = next((d for d in self.documents if d.pull_request_id == pull_request_id), None)
+        if source is None:
+            return []
+        candidates = [
+            d
+            for d in self.documents
+            if d.pull_request_id != pull_request_id and self._matches(d, filters)
+        ]
+        words = set(f"{source.title} {source.body or ''}".lower().split())
+        lexical = self._rank(
+            {
+                d.pull_request_id: float(
+                    len(words & set(f"{d.title} {d.body or ''}".lower().split()))
+                )
+                for d in candidates
+            }
+        )
+        dense = self._rank(
+            {
+                d.pull_request_id: sum(a * b for a, b in zip(d.vector, source.vector, strict=True))
+                for d in candidates
+                if d.vector is not None and source.vector is not None
+            }
+        )
+        scores: dict[int, float] = {}
+        for part in (lexical, dense):
+            for id_, (_, rank) in part.items():
+                scores[id_] = scores.get(id_, 0.0) + 1.0 / (60 + rank)
+        by_id = {d.pull_request_id: d for d in candidates}
+        ordered = sorted(scores, key=lambda id_: (-scores[id_], id_))[:limit]
+        return [self._hit(by_id[id_], scores[id_]) for id_ in ordered]
+
+    @staticmethod
+    def _hit(document: SearchDocument, score: float) -> SearchHit:
+        return SearchHit(
+            pull_request_id=document.pull_request_id,
+            number=document.number,
+            title=document.title,
+            state=document.state,
+            repository=document.repository,
+            score=score,
+            snippet=(document.body or document.title)[:200],
+            body=document.body or "",
+        )
+
     @staticmethod
     def _matches(document: SearchDocument, filters: SearchFilters) -> bool:
         return (

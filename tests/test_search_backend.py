@@ -1,7 +1,7 @@
 """The contract of `SearchBackend`: the same tests run on the fake and on Postgres."""
 
 import asyncio
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from typing import Any
 
 import pytest
@@ -62,6 +62,23 @@ class Harness:
     ) -> list[SearchHit]:
         return await self.backend.search(query, vector, mode=mode, filters=filters, limit=limit)
 
+    def similar(
+        self,
+        pull_request_id: int,
+        *,
+        filters: SearchFilters = SearchFilters(),  # noqa: B008
+        limit: int = 10,
+    ) -> list[SearchHit]:
+        return asyncio.run(
+            self._call(lambda b: b.similar(pull_request_id, filters=filters, limit=limit))
+        )
+
+    def get(self, repository: str, number: int) -> SearchHit | None:
+        return asyncio.run(self._call(lambda b: b.get(repository, number)))
+
+    async def _call(self, call: Callable[[SearchBackend], Awaitable[Any]]) -> Any:
+        return await call(self.backend)
+
 
 class MemoryHarness(Harness):
     def __init__(self) -> None:
@@ -93,6 +110,12 @@ class PostgresHarness(Harness):
             await pool.open()
             backend = SearchBackendPostgresAdapter(pool)
             return await backend.search(query, vector, mode=mode, filters=filters, limit=limit)
+
+    async def _call(self, call: Callable[[SearchBackend], Awaitable[Any]]) -> Any:
+        pool: AsyncConnectionPool = AsyncConnectionPool(self.url, open=False)
+        async with pool:
+            await pool.open()
+            return await call(SearchBackendPostgresAdapter(pool))
 
     async def _load(self, documents: Sequence[SearchDocument]) -> None:
         pool: AsyncConnectionPool = AsyncConnectionPool(self.url, open=False)
@@ -282,3 +305,70 @@ def test_dense_and_hybrid_need_the_vector() -> None:
     for mode in (SearchMode.DENSE, SearchMode.HYBRID):
         with pytest.raises(ValueError, match="vector"):
             asyncio.run(backend("x", None, mode=mode, filters=SearchFilters(), limit=1))
+
+
+def test_get_gives_the_pull_request_with_its_body(harness: Harness) -> None:
+    harness.load([doc(1, "Add a webhook", "It saves each delivery")])
+
+    hit = harness.get("gitsudo-io/indexer", 1)
+
+    assert hit is not None
+    assert (hit.pull_request_id, hit.title, hit.body) == (
+        1,
+        "Add a webhook",
+        "It saves each delivery",
+    )
+    assert harness.get("gitsudo-io/indexer", 2) is None
+    assert harness.get("gitsudo-io/other", 1) is None
+
+
+def test_similar_ranks_the_most_like_pull_request_first_and_never_gives_the_source(
+    harness: Harness,
+) -> None:
+    harness.load(
+        [
+            doc(1, "Retry the webhook handler", "Retries when the save fails"),
+            doc(2, "Update the build image"),
+            doc(3, "Add retry logic to the webhook handler", "Retries when the save fails"),
+        ]
+    )
+
+    hits = harness.similar(1)
+
+    assert ids(hits)[0] == 3
+    assert 1 not in ids(hits)
+    assert len(set(ids(hits))) == len(hits)
+
+
+def test_similar_finds_by_words_when_the_source_has_no_embedding(harness: Harness) -> None:
+    harness.load(
+        [
+            doc(1, "Retry webhook handler", embedded=False),
+            doc(2, "Update build image"),
+            doc(3, "Webhook handler retry", embedded=False),
+        ]
+    )
+
+    assert ids(harness.similar(1)) == [3]
+
+
+def test_similar_applies_the_filters_and_the_limit(harness: Harness) -> None:
+    harness.load(
+        [
+            doc(1, "Fix the webhook"),
+            doc(2, "Fix the webhook again", state="closed"),
+            doc(3, "Fix the webhook", repository="gitsudo-io/other"),
+            doc(4, "Fix the webhook once more"),
+        ]
+    )
+
+    assert sorted(ids(harness.similar(1))) == [2, 3, 4]
+    assert ids(harness.similar(1, filters=SearchFilters(state="closed"))) == [2]
+    assert ids(harness.similar(1, filters=SearchFilters(repository="gitsudo-io/other"))) == [3]
+    assert len(harness.similar(1, limit=2)) == 2
+
+
+def test_similar_of_an_unknown_pull_request_finds_nothing(harness: Harness) -> None:
+    harness.load([doc(1, "Fix the webhook")])
+
+    assert harness.similar(99) == []
