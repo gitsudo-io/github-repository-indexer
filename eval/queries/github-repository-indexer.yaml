@@ -1,0 +1,29 @@
+# Labelled queries for scripts/evaluate-search.py. A person judged which pull requests are
+# relevant to each query (by the title and the description of the pull request).
+# A plain number is a pull request of `repository`. Use owner/name#number for another repository.
+# These are PRs of the repository itself and of aisrael/sandbox, so the set needs the backfill of
+# both. Add queries when you find a search that fails.
+repository: gitsudo-io/github-repository-indexer
+queries:
+  - query: how are webhook deliveries saved in the database
+    relevant: [7, 8]
+  - query: rebuild the tables again from the stored events
+    relevant: [9, 11]
+  - query: labels of a pull request
+    relevant: [11]
+  - query: architecture decision records
+    relevant: [12, 14, 15]
+  - query: embedding model for semantic search
+    relevant: [13, 16]
+  - query: background jobs run by worker actors
+    relevant: [18]
+  - query: import the old pull requests of a repository from the GitHub API
+    relevant: [19]
+  - query: search endpoint that mixes keyword and vector ranking
+    relevant: [20, 16]
+  - query: hash of the database migration files
+    relevant: [17]
+  - query: update the pull request tables as each webhook event arrives
+    relevant: [10, 18]
+  - query: releasing a new version
+    relevant: ["aisrael/sandbox#1", "aisrael/sandbox#3", "aisrael/sandbox#5", "aisrael/sandbox#6"]

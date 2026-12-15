@@ -326,6 +326,9 @@ flowchart LR
 | `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
 | `SearchPullRequests` | Use case (embeds the query, asks the backend) | `src/indexer/services/search_pull_requests.py` |
 | `GET` and `POST /search` | Adapter (inbound) | `src/indexer/search.py` |
+| `LabelledQuery`, `VariantReport`, recall, MRR, percentiles | Domain (the measures of a search) | `src/indexer/domain/evaluation.py` |
+| `EvaluateSearch`, `Variant` | Use case (runs the labelled queries on each variant) | `src/indexer/services/evaluate_search.py` |
+| `scripts/evaluate-search.py` | Composition root (a script) | `scripts/evaluate-search.py` |
 
 A rebuild of `pull_requests` keeps the search rows, because embedding is slow. The rebuild writes the same pull requests again, and the checks of the foreign key wait until the end of its transaction. Run `scripts/index-pull-requests.py` after it, to index the pull requests whose title or body changed. Use `--rebuild` to make the whole table again.
 
