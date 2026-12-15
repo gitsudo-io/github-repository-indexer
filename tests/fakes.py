@@ -5,6 +5,7 @@ import math
 from collections.abc import Sequence
 
 from indexer.domain.delivery import Delivery
+from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 
 
@@ -61,3 +62,29 @@ class HashEmbedder:
             vector[int.from_bytes(digest[:4]) % self._dimensions] += 1.0
         length = math.sqrt(sum(value * value for value in vector))
         return [value / length for value in vector]
+
+
+class InMemoryPullRequestSearchIndex:
+    """A `PullRequestSearchIndex` over a dict of pull requests, with no database.
+
+    Change `pull_requests` to act like an edit of a pull request. `indexed` keeps the last
+    text and vector of each pull request that `save` got.
+    """
+
+    def __init__(self) -> None:
+        self.pull_requests: dict[int, IndexablePullRequest] = {}
+        self.indexed: dict[int, tuple[IndexablePullRequest, list[float]]] = {}
+
+    async def stale(self, limit: int) -> list[IndexablePullRequest]:
+        stale = [
+            item
+            for id_, item in sorted(self.pull_requests.items())
+            if id_ not in self.indexed or self.indexed[id_][0] != item
+        ]
+        return stale[:limit]
+
+    async def save(
+        self, items: Sequence[IndexablePullRequest], vectors: Sequence[Sequence[float]]
+    ) -> None:
+        for item, vector in zip(items, vectors, strict=True):
+            self.indexed[item.pull_request_id] = (item, list(vector))

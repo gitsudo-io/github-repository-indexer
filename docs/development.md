@@ -210,6 +210,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/services/` | The use cases: `DeliveryProjector` (updates the data model tables when a delivery arrives) |
 | `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
+| `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
@@ -458,7 +459,7 @@ gh api -X POST "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>/attempts"
 
 ## 8. Services: Postgres
 
-`docker-compose.yml` starts the services that the application needs. Today it has one: Postgres 17. The settings are for local development only (user, password and database are all `indexer`). The port is bound to `127.0.0.1`.
+`docker-compose.yml` starts the services that the application needs. Today it has one: Postgres 17, from the image `pgvector/pgvector:pg17` (it has the `vector` extension; after you change the image, run `podman compose up -d` again, and the data stays). The settings are for local development only (user, password and database are all `indexer`). The port is bound to `127.0.0.1`.
 
 Make sure that Podman runs (`podman machine start` on macOS, see 1.4). Then:
 
@@ -623,3 +624,19 @@ The files have only what the file store saved. The `body` column therefore has t
 It prints, for example, `read 15 files: inserted 15, already there 0, skipped 0`. Exit codes: 0 for success, 1 for a database error, 2 when `INDEXER_DATABASE_URL` is not set (a dry run does not need it) or the folder does not exist. A typical use is to recreate the database with `uv run scripts/migrate-db.py --reset`, load the files, and then run `uv run scripts/rebuild-tables.py --all`.
 
 The tests are in `tests/test_local_redelivery.py`. They write the files with the real file store, so they also check that the script reads what the service saves.
+
+### 10.3 Index the pull requests for search
+
+`pull_requests` has a `tsvector` column that the database fills. `pull_request_search` is a projection of `pull_requests`: it has the embedding of each pull request. The script `scripts/index-pull-requests.py` fills it. It needs the extra `embedding` (torch and sentence-transformers) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
+
+```sh
+uv sync --extra embedding
+uv run --extra embedding scripts/index-pull-requests.py                # new and changed pull requests
+uv run --extra embedding scripts/index-pull-requests.py --rebuild      # delete all the rows, then embed all
+```
+
+The script embeds a pull request only when it has no row, or when the hash of its title and body is not the same as the saved hash. A change of state or labels needs no new embedding. So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
+
+```sql
+SELECT pull_request_id, vector_dims(embedding) FROM pull_request_search;
+```

@@ -1,0 +1,65 @@
+"""`PullRequestSearchIndex` adapter that writes to Postgres (with the `vector` extension)."""
+
+from collections.abc import Sequence
+
+from psycopg_pool import AsyncConnectionPool
+
+from indexer.domain.pull_request_search import IndexablePullRequest
+
+SEARCH_TEXT = (
+    "CASE WHEN coalesce(p.body, '') = '' THEN p.title ELSE p.title || E'\\n\\n' || p.body END"
+)
+"""The SQL form of `IndexablePullRequest.text`."""
+
+SELECT_STALE = f"""
+SELECT p.id, p.title, p.body
+FROM pull_requests p
+LEFT JOIN pull_request_search s ON s.pull_request_id = p.id
+WHERE s.pull_request_id IS NULL
+   OR s.content_hash <> encode(sha256(convert_to({SEARCH_TEXT}, 'UTF8')), 'hex')
+ORDER BY p.id
+LIMIT %s
+"""
+
+UPSERT_SEARCH = """
+INSERT INTO pull_request_search (pull_request_id, content_hash, embedding)
+VALUES (%s, %s, %s::vector)
+ON CONFLICT (pull_request_id) DO UPDATE SET
+    content_hash = EXCLUDED.content_hash,
+    embedding = EXCLUDED.embedding,
+    indexed_at = now()
+"""
+
+
+def vector_literal(vector: Sequence[float]) -> str:
+    """Write a vector in the text form that the `vector` type reads: `[0.1,0.2]`."""
+    return "[" + ",".join(repr(float(number)) for number in vector) + "]"
+
+
+class PullRequestSearchIndexPostgresAdapter:
+    """Reads the pull requests that need an index, and saves the search rows."""
+
+    def __init__(self, pool: AsyncConnectionPool) -> None:
+        self._pool = pool
+
+    async def stale(self, limit: int) -> list[IndexablePullRequest]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(SELECT_STALE, (limit,))
+            rows = await cursor.fetchall()
+        return [IndexablePullRequest(id_, title, body) for id_, title, body in rows]
+
+    async def save(
+        self, items: Sequence[IndexablePullRequest], vectors: Sequence[Sequence[float]]
+    ) -> None:
+        if len(items) != len(vectors):
+            raise ValueError("There must be one vector for each item.")
+        async with self._pool.connection() as connection, connection.transaction():
+            for item, vector in zip(items, vectors, strict=True):
+                await connection.execute(
+                    UPSERT_SEARCH,
+                    (
+                        item.pull_request_id,
+                        item.content_hash,
+                        vector_literal(vector),
+                    ),
+                )
