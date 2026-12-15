@@ -33,8 +33,11 @@ class DeliveryProjector:
         self._pull_requests = pull_requests
 
     async def project(self, delivery: Delivery) -> Outcome:
+        name = ".".join(part for part in (delivery.event, delivery.action) if part)
         if delivery.event != "pull_request":
+            logger.info("Delivery %s: ignoring %s", delivery.delivery_id, name)
             return Outcome.IGNORED
+        logger.info("Delivery %s: projecting %s", delivery.delivery_id, name)
         try:
             snapshot = parse_pull_request_event(json.loads(delivery.body))
         except (ValueError, InvalidPullRequestEventError) as error:

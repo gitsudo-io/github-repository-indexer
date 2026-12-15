@@ -1,31 +1,45 @@
 """FastAPI application factory."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 from fastapi import FastAPI
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, ConnectionPool
 
 from indexer import __version__
 from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
     DeliveryStoreFileSystemAdapter,
 )
 from indexer.adapters.outbound.delivery_store_postgres_adapter import (
+    DeliveryReaderPostgresAdapter,
     DeliveryStorePostgresAdapter,
 )
 from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
     DeliveryStoreWithCopiesAdapter,
 )
+from indexer.adapters.outbound.embedder_qwen3_adapter import EmbedderQwen3Adapter
+from indexer.adapters.outbound.job_queue_postgres_adapter import JobQueuePostgresAdapter
+from indexer.adapters.outbound.job_runner_pykka_adapter import JobRunnerPykkaAdapter
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
 from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
     PullRequestProjectionPostgresAdapter,
 )
+from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
+    PullRequestSearchIndexPostgresAdapter,
+)
 from indexer.config import Settings, get_settings
+from indexer.domain.job import PULL_REQUEST_JOB
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
 from indexer.logs import configure_logging
-from indexer.ports.delivery_store import DeliveryStore
+from indexer.ports.delivery_store import DeliveryStore, DeliveryStoreWithJobs
+from indexer.ports.embedder import Embedder
+from indexer.ports.job_handler import JobHandlers
+from indexer.ports.job_runner import JobRunner, JobRunnerSettings
 from indexer.services.delivery_projector import DeliveryProjector
+from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.webhooks import router as webhooks_router
 
 
@@ -48,19 +62,39 @@ def require_webhook_secret(settings: Settings) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    """Stop the start-up of the service when the settings are not valid."""
-    require_webhook_secret(app.state.settings)
+    """Stop the start-up of the service when the settings are not valid, and run the workers."""
+    settings: Settings = app.state.settings
+    require_webhook_secret(settings)
     pool: AsyncConnectionPool | None = app.state.database_pool
     if app.state.delivery_store is None:
-        app.state.delivery_store = make_delivery_store(app.state.settings, pool)
+        app.state.delivery_store = make_delivery_store(settings, pool)
     if app.state.projector is None and pool is not None:
         app.state.projector = DeliveryProjector(PullRequestProjectionPostgresAdapter(pool))
+    queue_pool: ConnectionPool | None = None
+    if app.state.job_runner is None and settings.run_jobs:
+        queue_pool = make_queue_pool(settings)
+        embedder = app.state.embedder or EmbedderQwen3Adapter()
+        app.state.job_runner = make_job_runner(settings, queue_pool, embedder)
+    runner: JobRunner | None = app.state.job_runner
+    if runner is not None and not isinstance(app.state.delivery_store, DeliveryStoreWithJobs):
+        raise JobsNeedAJobStoreError(
+            "The service runs jobs, but its delivery store cannot save a job with an event."
+        )
     if pool is not None:
         # Do not wait for Postgres: the service starts and `/readyz` shows the state.
         await pool.open()
+    if queue_pool is not None:
+        queue_pool.open()
+    if runner is not None:
+        runner.start()
     try:
         yield
     finally:
+        if runner is not None:
+            # `stop` waits for the batch that a worker is doing, so it must not block the loop.
+            await asyncio.to_thread(runner.stop)
+        if queue_pool is not None:
+            queue_pool.close()
         if pool is not None:
             await pool.close()
 
@@ -75,8 +109,60 @@ def make_database_pool(settings: Settings) -> AsyncConnectionPool | None:
     return AsyncConnectionPool(settings.database_url.get_secret_value(), open=False)
 
 
+class JobsNeedAJobStoreError(RuntimeError):
+    """Jobs are on, but the delivery store cannot save a job: events would never be projected."""
+
+
 class MissingDatabaseUrlError(RuntimeError):
     """The database URL is not set, so the service has nowhere to keep the deliveries."""
+
+
+def make_queue_pool(settings: Settings) -> ConnectionPool:
+    """Make the sync pool that the queue uses, from the worker threads. `lifespan` opens it."""
+    if settings.database_url is None:
+        raise MissingDatabaseUrlError(
+            "INDEXER_RUN_JOBS needs INDEXER_DATABASE_URL. "
+            "Set it (see docs/development.md, section 8) and start the service again."
+        )
+    return ConnectionPool(settings.database_url.get_secret_value(), open=False)
+
+
+def make_job_runner(
+    settings: Settings, queue_pool: ConnectionPool, embedder: Embedder
+) -> JobRunnerPykkaAdapter:
+    """Make the runner that does the jobs of the queue (see ADR 0007 to ADR 0009).
+
+    Each worker thread makes its own handler, with its own async pool, in its own event loop.
+    All the workers share the one embedder: it has a thread lock.
+    """
+    assert settings.database_url is not None
+    url = settings.database_url.get_secret_value()
+
+    @asynccontextmanager
+    async def make_handlers() -> AsyncGenerator[JobHandlers]:
+        pool = AsyncConnectionPool(url, open=False, min_size=1, max_size=2)
+        await pool.open()
+        try:
+            yield {
+                PULL_REQUEST_JOB: ProcessPullRequestEvents(
+                    DeliveryReaderPostgresAdapter(pool),
+                    PullRequestProjectionPostgresAdapter(pool),
+                    PullRequestSearchIndexPostgresAdapter(pool),
+                    embedder,
+                )
+            }
+        finally:
+            await pool.close()
+
+    return JobRunnerPykkaAdapter(
+        JobQueuePostgresAdapter(queue_pool),
+        make_handlers,
+        JobRunnerSettings(
+            workers=settings.job_workers,
+            max_keys=settings.job_max_keys,
+            debounce=timedelta(milliseconds=settings.job_debounce_ms),
+        ),
+    )
 
 
 def make_delivery_store(settings: Settings, pool: AsyncConnectionPool | None) -> DeliveryStore:
@@ -103,6 +189,8 @@ def create_app(
     readiness_checks: dict[str, ReadinessCheck] | None = None,
     delivery_store: DeliveryStore | None = None,
     projector: DeliveryProjector | None = None,
+    job_runner: JobRunner | None = None,
+    embedder: Embedder | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
@@ -113,6 +201,10 @@ def create_app(
     `projector` updates the tables of the data model when a delivery arrives. The default uses
     Postgres (it needs the pool, so there is none without `INDEXER_DATABASE_URL`).
 
+    `job_runner` runs the jobs. The default is a Pykka runner that works only when
+    `INDEXER_RUN_JOBS=true` (it needs the database). It runs in this process, in worker threads.
+    `embedder` is the one that the default runner uses; the default is the Qwen3 adapter.
+
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
     """
@@ -122,6 +214,8 @@ def create_app(
     app.state.database_pool = make_database_pool(app.state.settings)
     app.state.delivery_store = delivery_store  # None: `lifespan` makes the default store
     app.state.projector = projector  # None: `lifespan` makes the default projector
+    app.state.job_runner = job_runner  # None: `lifespan` makes the default one if it is enabled
+    app.state.embedder = embedder
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(

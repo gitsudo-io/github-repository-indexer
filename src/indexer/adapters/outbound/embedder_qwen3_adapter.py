@@ -1,6 +1,7 @@
 """The `Embedder` adapter that runs a Qwen3-Embedding model on this machine."""
 
 import asyncio
+import threading
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -41,7 +42,9 @@ class EmbedderQwen3Adapter:
         self._batch_size = batch_size
         self._query_prompt = f"Instruct: {query_task}\nQuery:"
         self._model: SentenceTransformer | None = None
-        self._lock = asyncio.Lock()
+        # A thread lock, not an asyncio lock: many worker threads, each with its own event loop,
+        # can share one adapter, and the model is loaded and used by one thread at a time.
+        self._lock = threading.RLock()
 
     @property
     def dimensions(self) -> int:
@@ -62,21 +65,25 @@ class EmbedderQwen3Adapter:
     async def _embed(self, texts: Sequence[str], *, prompt: str | None) -> list[list[float]]:
         if not texts:
             return []
-        async with self._lock:
-            return await asyncio.to_thread(self._encode, list(texts), prompt)
+        return await asyncio.to_thread(self._encode, list(texts), prompt)
 
     def _encode(self, texts: list[str], prompt: str | None) -> list[list[float]]:
-        vectors: Any = self._load().encode(
-            texts,
-            prompt=prompt,
-            batch_size=self._batch_size,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-        )
+        with self._lock:
+            vectors: Any = self._load().encode(
+                texts,
+                prompt=prompt,
+                batch_size=self._batch_size,
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+                show_progress_bar=False,
+            )
         return vectors.tolist()
 
     def _load(self) -> SentenceTransformer:
+        with self._lock:
+            return self._load_locked()
+
+    def _load_locked(self) -> SentenceTransformer:
         if self._model is None:
             try:
                 from sentence_transformers import SentenceTransformer

@@ -1,0 +1,94 @@
+"""`JobQueue` adapter that keeps the jobs in the `jobs` table of Postgres."""
+
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from typing import Any
+
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from indexer.domain.job import Job
+
+CLAIM_LOCK = 7_000_006
+"""The key of the advisory lock that makes the claims one at a time (see `claim`)."""
+
+INSERT_JOB = (
+    "INSERT INTO jobs (kind, key, delivery_id, payload) VALUES (%s, %s, %s, %s) RETURNING id"
+)
+
+FAIL_EXHAUSTED = """
+UPDATE jobs SET status = 'failed', lease_until = NULL
+WHERE status = 'running' AND lease_until <= now() AND attempts >= %s
+"""
+
+CLAIM = """
+WITH busy AS (
+    SELECT DISTINCT kind, key FROM jobs WHERE status = 'running' AND lease_until > now()
+), ready AS (
+    SELECT id, kind, key FROM jobs
+    WHERE (status = 'pending' AND run_after <= now())
+       OR (status = 'running' AND lease_until <= now())
+), chosen AS (
+    SELECT kind, key FROM ready
+    WHERE (kind, key) NOT IN (SELECT kind, key FROM busy)
+    GROUP BY kind, key ORDER BY min(id) LIMIT %s
+)
+UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_until = now() + %s
+WHERE id IN (SELECT id FROM ready WHERE (kind, key) IN (SELECT kind, key FROM chosen))
+RETURNING id, kind, key, delivery_id, payload, attempts
+"""
+
+COMPLETE = (
+    "UPDATE jobs SET status = 'done', lease_until = NULL WHERE id = ANY(%s) AND status = 'running'"
+)
+
+RELEASE = """
+UPDATE jobs SET
+    status = CASE WHEN attempts >= %s THEN 'failed' ELSE 'pending' END,
+    run_after = now() + %s,
+    lease_until = NULL
+WHERE id = ANY(%s) AND status = 'running'
+"""
+
+
+class JobQueuePostgresAdapter:
+    """A queue in Postgres. Safe for many threads and many processes."""
+
+    def __init__(self, pool: ConnectionPool, max_attempts: int = 3) -> None:
+        self._pool = pool
+        self._max_attempts = max_attempts
+
+    def enqueue(
+        self,
+        kind: str,
+        key: int,
+        *,
+        delivery_id: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> int:
+        params = (kind, key, delivery_id, None if payload is None else Jsonb(dict(payload)))
+        with self._pool.connection() as connection:
+            row = connection.execute(INSERT_JOB, params).fetchone()
+        assert row is not None
+        return row[0]
+
+    def claim(self, max_keys: int, lease: timedelta) -> list[Job]:
+        """Take the jobs of up to `max_keys` keys.
+
+        An advisory lock makes the claims run one at a time. `FOR UPDATE SKIP LOCKED` alone is
+        not enough: two claims could each lock a different job of the same key, and both would
+        take that key. A claim is short, so the lock costs little.
+        """
+        with self._pool.connection() as connection, connection.transaction():
+            connection.execute("SELECT pg_advisory_xact_lock(%s)", (CLAIM_LOCK,))
+            connection.execute(FAIL_EXHAUSTED, (self._max_attempts,))
+            rows = connection.execute(CLAIM, (max_keys, lease)).fetchall()
+        return sorted((Job(*row) for row in rows), key=lambda job: job.id)
+
+    def complete(self, job_ids: Sequence[int]) -> None:
+        with self._pool.connection() as connection:
+            connection.execute(COMPLETE, (list(job_ids),))
+
+    def release(self, job_ids: Sequence[int], delay: timedelta) -> None:
+        with self._pool.connection() as connection:
+            connection.execute(RELEASE, (self._max_attempts, delay, list(job_ids)))

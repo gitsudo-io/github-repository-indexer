@@ -157,3 +157,22 @@ def test_a_rebuild_of_pull_requests_keeps_the_search_rows(url: str) -> None:
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM pull_request_search").fetchone() == (1,)
     assert asyncio.run(run_indexer(url)) == 0
+
+
+def test_stale_for_gives_only_the_asked_pull_requests_that_are_stale(url: str) -> None:
+    add_pull_request(url, 1, "One", "a")
+    add_pull_request(url, 2, "Two", "b")
+    add_pull_request(url, 3, "Three", "c")
+
+    async def stale(ids: list[int]) -> list[int]:
+        async with AsyncConnectionPool(url, open=False) as pool:
+            await pool.open()
+            adapter = PullRequestSearchIndexPostgresAdapter(pool)
+            return [item.pull_request_id for item in await adapter.stale_for(ids)]
+
+    assert asyncio.run(stale([2, 3])) == [2, 3]
+    assert asyncio.run(stale([])) == []
+    asyncio.run(run_indexer(url))
+    assert asyncio.run(stale([1, 2, 3])) == []
+    add_pull_request(url, 2, "Two", "changed")
+    assert asyncio.run(stale([1, 2, 3])) == [2]

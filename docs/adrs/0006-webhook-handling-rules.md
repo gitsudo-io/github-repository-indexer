@@ -1,6 +1,6 @@
 # 0006. Webhook handling rules
 
-- Status: Accepted
+- Status: Superseded by [0007](0007-jobs-in-postgres-and-projection-in-the-job.md)
 - Date: 2026-12-14
 
 ## Context

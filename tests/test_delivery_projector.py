@@ -82,3 +82,16 @@ def test_an_error_of_the_port_is_not_hidden() -> None:
 
     with pytest.raises(ConnectionError):
         project(DeliveryProjector(Broken()), delivery(pr_payload()))
+
+
+def test_the_log_says_what_it_projects_and_what_it_ignores(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger="indexer.projector")
+    projector = DeliveryProjector(InMemoryPullRequestProjection())
+
+    project(projector, delivery(pr_payload(), event="create"))
+    project(projector, delivery(pr_payload(pr_id=5)))
+
+    assert "ignoring create" in caplog.text
+    assert "projecting pull_request.opened" in caplog.text
