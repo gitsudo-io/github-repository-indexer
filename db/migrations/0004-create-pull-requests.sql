@@ -15,6 +15,7 @@ CREATE TABLE pull_requests (
     state         text NOT NULL CHECK (state IN ('open', 'closed')),
     created_at    timestamptz NOT NULL,
     updated_at    timestamptz NOT NULL,
+    draft         boolean NOT NULL DEFAULT false,   -- a draft pull request is not ready for review
     UNIQUE (repository_id, number)
 );
 
