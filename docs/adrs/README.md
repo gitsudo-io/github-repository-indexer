@@ -25,4 +25,4 @@ Short records of the design decisions that are hard to change, or that a new rea
 | [0007](0007-jobs-in-postgres-and-projection-in-the-job.md) | Jobs in a Postgres table; the projection and the indexing run in a job | Accepted |
 | [0008](0008-job-order-and-batching-by-key.md) | The database orders the jobs by key, and a worker takes them in batches | Accepted |
 | [0009](0009-pykka-actors-behind-a-port.md) | Pykka actors run the jobs, behind a port | Accepted |
-| [0010](0010-reranking-is-opt-in-for-search.md) | Reranking is an option of the search, and it is off by default | Draft |
+| [0010](0010-reranking-is-opt-in-for-search.md) | Reranking is an option of the search, and it is off by default | Accepted |
