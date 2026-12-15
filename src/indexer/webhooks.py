@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from indexer.domain.delivery import Delivery, InvalidDeliveryError
 from indexer.ports.delivery_store import DeliveryStore
-from indexer.services.delivery_projector import DeliveryProjector
+from indexer.services.delivery_projector import DeliveryProjector, Outcome
 
 logger = logging.getLogger("indexer.webhooks")
 
@@ -61,7 +61,8 @@ async def project(request: Request, delivery: Delivery) -> None:
             delivery.delivery_id,
         )
         return
-    logger.info("Delivery %s: projection %s", delivery.delivery_id, outcome)
+    if outcome is not Outcome.IGNORED:  # the projector already logged "ignoring ..."
+        logger.info("Delivery %s: projection %s", delivery.delivery_id, outcome)
 
 
 @router.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)
