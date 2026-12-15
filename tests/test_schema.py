@@ -234,10 +234,11 @@ def test_a_pull_request_needs_both_times(conn: psycopg.Connection, column: str) 
     values = {"created_at": "now()", "updated_at": "now()", column: "NULL"}
 
     with pytest.raises(psycopg.errors.NotNullViolation):
-        conn.execute(
+        query = (
             "INSERT INTO pull_requests VALUES"
             f" (100, 10, 1, 'Title', NULL, 'open', {values['created_at']}, {values['updated_at']})"
         )
+        conn.execute(query)  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 def test_the_events_have_an_index_for_the_replay_of_a_repository(

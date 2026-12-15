@@ -11,7 +11,7 @@ The project is at an early stage. Each pull request that adds or changes a tool,
 | [`uv`](https://docs.astral.sh/uv/) | Latest | Python versions, virtual environment, dependencies | You (see 1.1) |
 | Python | 3.14 or later | Application | `uv` (see 1.2) |
 | [`ruff`](https://docs.astral.sh/ruff/) | Latest | Python lint and format | `uv sync` (development dependency, see 1.3) |
-| [`ty`](https://docs.astral.sh/ty/) | Latest | Python type check | `uv sync` (development dependency, see 1.3) |
+| [`pyright`](https://microsoft.github.io/pyright/) | Latest | Python type check | `uv sync` (development dependency, see 1.3) |
 | [Podman](https://podman.io/) and a compose provider | Latest | Runs the service dependencies (Postgres, Qdrant) from `docker-compose.yml` | You (see 1.4) |
 | [`direnv`](https://direnv.net/) | Latest | Activates the virtual environment and sets the `INDEXER_` settings when you enter the project folder | You (see 1.3) |
 | A tunnel tool: [`ngrok`](https://ngrok.com/), [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), or [VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) | Latest | Lets GitHub send webhooks to the application on your computer | You (see 1.5, and 6.2 to start the tunnel). You need only one. `ngrok` is the default |
@@ -54,7 +54,7 @@ Make sure that it works:
 uv run python --version   # Python 3.14.x
 ```
 
-### 1.3 Install the Python dependencies, `ruff` and `ty`
+### 1.3 Install the Python dependencies, `ruff` and `pyright`
 
 Run this command in the root folder of the project:
 
@@ -66,22 +66,22 @@ This command:
 
 - Makes the virtual environment in `.venv/` (if it does not exist).
 - Installs the application dependencies from `uv.lock`.
-- Installs the development dependencies (`ruff`, `ty`, `pytest`, `httpx2`).
+- Installs the development dependencies (`ruff`, `pyright`, `pytest`, `httpx2`).
 
-`ruff` and `ty` are project development dependencies. Thus all developers use the same versions. To add a new development dependency, use `uv add --dev <package>`.
+`ruff` and `pyright` are project development dependencies. Thus all developers use the same versions. To add a new development dependency, use `uv add --dev <package>`.
 
 Make sure that they work:
 
 ```sh
 uv run ruff --version
-uv run ty --version
+uv run pyright --version
 ```
 
-If you also want `ruff` or `ty` outside this project (for example, for your editor), install them as global tools:
+If you also want `ruff` or `pyright` outside this project (for example, for your editor), install them as global tools:
 
 ```sh
 uv tool install ruff
-uv tool install ty
+uv tool install pyright
 ```
 
 #### Set up `direnv`
@@ -197,7 +197,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 
 | Path | Contents |
 | :-- | :-- |
-| `pyproject.toml` | Project metadata, dependencies, and the `ruff`, `ty` and `pytest` settings |
+| `pyproject.toml` | Project metadata, dependencies, and the `ruff`, `pyright` and `pytest` settings |
 | `uv.lock` | Exact versions of all dependencies. Commit it with each dependency change |
 | `.python-version` | The Python version that `uv` uses (3.14) |
 | `src/indexer/` | The application package (`indexer`) |
@@ -283,7 +283,7 @@ CI runs these four commands on each pull request and on each push to `main`. Run
 ```sh
 uv run ruff check           # lint
 uv run ruff format --check  # format check
-uv run ty check             # type check
+uv run pyright              # type check
 uv run pytest               # tests
 ```
 

@@ -51,7 +51,8 @@ async def backfill(
 ) -> BackfillResult:
     github = GitHubClientHttpxAdapter(token)
     try:
-        async with AsyncConnectionPool(url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+        async with pool:
             await pool.open()
             use_case = BackfillPullRequests(github, DeliveryStorePostgresAdapter(pool))
             return await use_case.run(owner, repository, since=since)
@@ -89,7 +90,7 @@ def moment(value: str) -> datetime:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "repository",
         type=repository_name,

@@ -168,7 +168,7 @@ def migrate(conn: psycopg.Connection, directory: Path) -> Report:
         try:
             with conn.transaction():
                 # The SQL comes from a file of the repository, not from a user.
-                conn.execute(info.path.read_text())  # ty: ignore[no-matching-overload]
+                conn.execute(info.path.read_text())  # pyright: ignore[reportArgumentType, reportCallIssue]
                 conn.execute(
                     "INSERT INTO migrations (filename, file_mtime, file_size, sha256)"
                     " VALUES (%s, %s, %s, %s)",
@@ -204,7 +204,7 @@ def reset_database(url: str, name: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--strict", action="store_true", help="exit with 1 on a warning")
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="folder of the .sql files")
     parser.add_argument(

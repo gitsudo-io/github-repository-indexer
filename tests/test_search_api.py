@@ -24,7 +24,7 @@ def document(id_: int, title: str, **kwargs: object) -> SearchDocument:
         "repository": "gitsudo-io/indexer",
         "vector": vector,
     }
-    return SearchDocument(id_, title=title, **{**values, **kwargs})  # ty: ignore[invalid-argument-type]
+    return SearchDocument(id_, title=title, **{**values, **kwargs})  # pyright: ignore[reportArgumentType]
 
 
 class CountingEmbedder(HashEmbedder):
@@ -78,7 +78,7 @@ def client() -> TestClient:
     )
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
-        delivery_store=object(),  # ty: ignore[invalid-argument-type]
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
         search=SearchPullRequests(backend, EMBEDDER),
     )
     return TestClient(app)
@@ -134,7 +134,7 @@ def test_post_search_rejects_a_bad_request(client: TestClient, body: dict) -> No
 def test_search_says_503_when_there_is_no_database() -> None:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
-        delivery_store=object(),  # ty: ignore[invalid-argument-type]
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
     )
 
     with TestClient(app) as client:

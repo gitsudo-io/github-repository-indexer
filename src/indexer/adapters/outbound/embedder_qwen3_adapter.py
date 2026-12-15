@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from sentence_transformers import SentenceTransformer
+    from sentence_transformers import SentenceTransformer  # pyright: ignore[reportMissingImports]
 
 DEFAULT_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 """The model with 1024 dimensions. The 4B model (2560 dimensions) is for later."""
@@ -86,7 +86,7 @@ class EmbedderQwen3Adapter:
     def _load_locked(self) -> SentenceTransformer:
         if self._model is None:
             try:
-                from sentence_transformers import SentenceTransformer
+                from sentence_transformers import SentenceTransformer  # pyright: ignore[reportMissingImports]
             except ImportError as error:
                 raise RuntimeError(
                     "The embedder needs the `embedding` extra. Run: uv sync --extra embedding"

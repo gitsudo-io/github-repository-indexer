@@ -134,7 +134,8 @@ def test_an_event_and_its_job_are_saved_in_one_transaction(database_url: str) ->
         conn.execute("DROP TABLE jobs")  # the job cannot be saved
 
     async def save() -> None:
-        async with AsyncConnectionPool(database_url, open=False) as pool:
+        pool: AsyncConnectionPool = AsyncConnectionPool(database_url, open=False)
+        async with pool:
             await pool.open()
             await DeliveryStorePostgresAdapter(pool).save_with_job(
                 Delivery(headers=headers, body=body), 5

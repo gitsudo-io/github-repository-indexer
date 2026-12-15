@@ -27,6 +27,7 @@ import os
 import sys
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import psycopg
@@ -55,19 +56,17 @@ MODES = (
     ("hybrid", SearchMode.HYBRID),
 )
 
+
+def make_variant(name: str, mode: SearchMode, rerank: bool, pool: AsyncConnectionPool) -> Variant:
+    backend = SearchBackendPostgresAdapter(pool)
+    if rerank:
+        return Variant(f"{name}-rerank", RerankingSearchBackend(backend, RERANKER), mode)
+    return Variant(name, backend, mode)
+
+
 VARIANTS: dict[str, Callable[[AsyncConnectionPool], Variant]] = {
-    name: (
-        lambda pool, mode=mode, name=name: Variant(name, SearchBackendPostgresAdapter(pool), mode)
-    )
-    for name, mode in MODES
-} | {
-    f"{name}-rerank": (
-        lambda pool, mode=mode, name=name: Variant(
-            f"{name}-rerank",
-            RerankingSearchBackend(SearchBackendPostgresAdapter(pool), RERANKER),
-            mode,
-        )
-    )
+    f"{name}{suffix}": partial(make_variant, name, mode, rerank)
+    for suffix, rerank in (("", False), ("-rerank", True))
     for name, mode in MODES
 }
 
@@ -87,7 +86,8 @@ def load_queries(paths: list[Path]) -> list[LabelledQuery]:
 
 
 async def evaluate(url: str, names: list[str], queries: list[LabelledQuery], k: int) -> str:
-    async with AsyncConnectionPool(url, open=False) as pool:
+    pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+    async with pool:
         await pool.open()
         variants = [VARIANTS[name](pool) for name in names]
         reports = await EvaluateSearch(EmbedderQwen3Adapter()).run(variants, queries, k=k)
@@ -108,7 +108,7 @@ async def evaluate(url: str, names: list[str], queries: list[LabelledQuery], k: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("queries", nargs="+", type=Path, metavar="QUERIES.yaml")
     parser.add_argument("--variant", action="append", choices=sorted(VARIANTS), default=[])
     parser.add_argument("--k", type=int, default=10, help="recall@k (default 10)")

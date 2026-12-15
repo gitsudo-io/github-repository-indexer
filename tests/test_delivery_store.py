@@ -55,7 +55,7 @@ def store(kind: str, tmp_path: Path, run: Runner) -> Generator[DeliveryStore]:
     else:
         with fresh_database() as url:
             apply_migrations(url)
-            pool = AsyncConnectionPool(url, open=False)
+            pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
             run(pool.open())
             yield DeliveryStorePostgresAdapter(pool)
             run(pool.close())

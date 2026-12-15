@@ -52,7 +52,7 @@ def projection(request: pytest.FixtureRequest, run: Runner) -> Generator[PullReq
         return
     with fresh_database() as url:
         apply_migrations(url)
-        pool = AsyncConnectionPool(url, open=False)
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
         run(pool.open())
         yield PullRequestProjectionPostgresAdapter(pool)
         run(pool.close())
@@ -94,12 +94,12 @@ def test_pull_requests_do_not_hide_each_other(
 
 def read(url: str, query: str) -> list[tuple]:
     with psycopg.connect(url) as conn:
-        return conn.execute(query).fetchall()  # ty: ignore[no-matching-overload]
+        return conn.execute(query).fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 @pytest.fixture
 def adapter(database_url: str, run: Runner) -> Generator[PullRequestProjectionPostgresAdapter]:
-    pool = AsyncConnectionPool(database_url, open=False)
+    pool: AsyncConnectionPool = AsyncConnectionPool(database_url, open=False)
     run(pool.open())
     yield PullRequestProjectionPostgresAdapter(pool)
     run(pool.close())

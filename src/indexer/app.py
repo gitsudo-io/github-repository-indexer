@@ -144,21 +144,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.delivery_store = make_delivery_store(settings, pool)
     if app.state.projector is None and pool is not None:
         app.state.projector = DeliveryProjector(PullRequestProjectionPostgresAdapter(pool))
-    if app.state.embedder is None and (pool is not None or settings.run_jobs):
+    embedder: Embedder | None = app.state.embedder
+    if embedder is None and (pool is not None or settings.run_jobs):
         # The model loads on the first use, so this costs nothing at start-up. The jobs and the
         # search share this one embedder.
-        app.state.embedder = EmbedderQwen3Adapter()
-    if app.state.search is None and pool is not None:
+        embedder = EmbedderQwen3Adapter()
+        app.state.embedder = embedder
+    if app.state.search is None and pool is not None and embedder is not None:
         # The reranker loads its model on the first search with `rerank`, like the embedder.
         app.state.reranker = app.state.reranker or RerankerQwen3Adapter(task=SEARCH_TASK)
         backend = SearchBackendPostgresAdapter(pool)
         app.state.search = SearchPullRequests(
-            backend, app.state.embedder, RerankingSearchBackend(backend, app.state.reranker)
+            backend, embedder, RerankingSearchBackend(backend, app.state.reranker)
         )
     queue_pool: ConnectionPool | None = None
     if app.state.job_runner is None and settings.run_jobs:
+        assert embedder is not None  # Set above: `run_jobs` is on.
         queue_pool = make_queue_pool(settings)
-        app.state.job_runner = make_job_runner(settings, queue_pool, app.state.embedder)
+        app.state.job_runner = make_job_runner(settings, queue_pool, embedder)
     runner: JobRunner | None = app.state.job_runner
     if runner is not None and not isinstance(app.state.delivery_store, DeliveryStoreWithJobs):
         raise JobsNeedAJobStoreError(
@@ -224,7 +227,7 @@ def make_job_runner(
 
     @asynccontextmanager
     async def make_handlers() -> AsyncGenerator[JobHandlers]:
-        pool = AsyncConnectionPool(url, open=False, min_size=1, max_size=2)
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False, min_size=1, max_size=2)
         await pool.open()
         try:
             yield {
