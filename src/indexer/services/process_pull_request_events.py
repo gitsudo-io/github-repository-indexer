@@ -4,9 +4,8 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
 
-from indexer.domain.job import Job
+from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_snapshot import (
     InvalidPullRequestEventError,
     PullRequestSnapshot,
@@ -18,14 +17,6 @@ from indexer.ports.pull_request_projection import PullRequestProjection
 from indexer.ports.pull_request_search_index import PullRequestSearchIndex
 
 logger = logging.getLogger("indexer.worker")
-
-
-@dataclass(frozen=True)
-class BatchResult:
-    """The IDs of the jobs of a batch that are done, and of those that failed (try them again)."""
-
-    done: tuple[int, ...]
-    failed: tuple[int, ...]
 
 
 class ProcessPullRequestEvents:

@@ -14,7 +14,7 @@ The worker needs concurrency. A dispatcher wakes up on a timer or on a signal, c
 - **Wake-up.** The webhook handler sends a `tell` to the runner. It never waits for an actor. A timer also wakes the dispatcher, so a missed signal or a job that was released is not lost.
 - **Behind a port.** `JobRunner` has `start`, `notify` and `stop`. `JobRunnerPykkaAdapter` is the only module that imports Pykka. The domain and the services do not know about actors. A synchronous `InlineJobRunner` runs the jobs in the tests, with no threads.
 - **The use case is plain.** `ProcessPullRequestEvents` takes a batch and uses ports. It runs the same with Pykka, with the inline runner, or in a script.
-- **Sync database access.** Pykka uses threads, so the actors use the sync psycopg pool. The web handlers keep the async pool.
+- **Threads and event loops.** Pykka uses threads. The queue is a sync port, and the actors call it from their own threads with a sync psycopg pool. The use case and the other ports are async, so each worker thread has its own event loop and makes its own handler in it (with its own async pool). A handler can then hold things that belong to one loop. The embedder is shared by all the workers, so it uses a thread lock, not an asyncio lock. The web handlers keep their own async pool.
 - **Where it runs.** `python -m indexer.worker` runs the actors in their own process. The app can also start them, as a setting.
 
 ## Consequences

@@ -13,6 +13,8 @@ VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (delivery_id) DO NOTHING
 """
 
+INSERT_JOB = "INSERT INTO jobs (key, delivery_id) VALUES (%s, %s)"
+
 
 class DeliveryStorePostgresAdapter:
     """Saves a delivery to the table `webhook_events` (see `db/migrations`).
@@ -26,22 +28,16 @@ class DeliveryStorePostgresAdapter:
         self._pool = pool
 
     async def save(self, delivery: Delivery) -> list[str]:
-        payload = parse_payload(delivery.body)
-        action = payload.get("action") if isinstance(payload, dict) else None
         async with self._pool.connection() as connection:
-            await connection.execute(
-                INSERT,
-                (
-                    delivery.delivery_id,
-                    delivery.target_id,
-                    delivery.event,
-                    action if isinstance(action, str) else None,
-                    Jsonb(dict(delivery.headers)),
-                    delivery.body,
-                    None if payload is None else Jsonb(payload),
-                ),
-            )
+            await connection.execute(INSERT, event_params(delivery))
         return [f"postgres:webhook_events/{delivery.delivery_id}"]
+
+    async def save_with_job(self, delivery: Delivery, job_key: int) -> list[str]:
+        """Save the event and a job for it in one transaction: both rows, or none."""
+        async with self._pool.connection() as connection, connection.transaction():
+            await connection.execute(INSERT, event_params(delivery))
+            await connection.execute(INSERT_JOB, (job_key, delivery.delivery_id))
+        return [f"postgres:webhook_events/{delivery.delivery_id}", "postgres:jobs"]
 
 
 SELECT = "SELECT headers, body FROM webhook_events WHERE delivery_id = %s"
@@ -61,6 +57,20 @@ class DeliveryReaderPostgresAdapter:
             return None
         headers, body = row
         return Delivery(headers=headers, body=bytes(body))
+
+
+def event_params(delivery: Delivery) -> tuple[object, ...]:
+    payload = parse_payload(delivery.body)
+    action = payload.get("action") if isinstance(payload, dict) else None
+    return (
+        delivery.delivery_id,
+        delivery.target_id,
+        delivery.event,
+        action if isinstance(action, str) else None,
+        Jsonb(dict(delivery.headers)),
+        delivery.body,
+        None if payload is None else Jsonb(payload),
+    )
 
 
 def parse_payload(body: bytes) -> object | None:

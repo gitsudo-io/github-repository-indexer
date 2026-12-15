@@ -17,7 +17,9 @@ from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel
 
 from indexer.domain.delivery import Delivery, InvalidDeliveryError
-from indexer.ports.delivery_store import DeliveryStore
+from indexer.domain.job import job_key
+from indexer.ports.delivery_store import DeliveryStore, DeliveryStoreWithJobs
+from indexer.ports.job_runner import JobRunner
 from indexer.services.delivery_projector import DeliveryProjector, Outcome
 
 logger = logging.getLogger("indexer.webhooks")
@@ -98,7 +100,15 @@ async def github_webhook(
             "Missing or invalid X-GitHub-Delivery or X-GitHub-Hook-Installation-Target-ID",
         ) from None
     store: DeliveryStore = request.app.state.delivery_store
-    locations = await store.save(delivery)
+    runner: JobRunner | None = request.app.state.job_runner
+    key = job_key(delivery) if runner is not None else None
+    if key is not None and isinstance(store, DeliveryStoreWithJobs):
+        # The job does the projection and the indexing (ADR 0007). The event and the job are
+        # saved in one transaction, so a job never exists without its event.
+        locations = await store.save_with_job(delivery, key)
+    else:
+        locations = await store.save(delivery)
+        key = None
 
     try:
         payload = json.loads(body)
@@ -120,7 +130,11 @@ async def github_webhook(
         repo,
         ", ".join(locations),
     )
-    await project(request, delivery)
+    if key is not None and runner is not None:
+        logger.info("Delivery %s: job queued for pull request %s", x_github_delivery, key)
+        runner.notify()
+    elif runner is None:
+        await project(request, delivery)
     if x_github_event == "ping":
         return Received(status="pong")
     return Received()

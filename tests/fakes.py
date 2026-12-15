@@ -1,15 +1,20 @@
 """Fakes of the ports, for tests. They keep everything in memory."""
 
+import asyncio
 import hashlib
 import math
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from indexer.domain.delivery import Delivery
-from indexer.domain.job import Job
+from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
+from indexer.ports.job_handler import JobHandler
+from indexer.ports.job_queue import JobQueue
+from indexer.ports.job_runner import JobRunnerSettings
 
 
 class InMemoryDeliveryStore:
@@ -17,10 +22,16 @@ class InMemoryDeliveryStore:
 
     def __init__(self) -> None:
         self.deliveries: list[Delivery] = []
+        self.job_keys: list[int] = []
 
     async def save(self, delivery: Delivery) -> list[str]:
         self.deliveries.append(delivery)
         return [f"memory:{delivery.target_id}/{len(self.deliveries)}"]
+
+    async def save_with_job(self, delivery: Delivery, job_key: int) -> list[str]:
+        """Make this fake a `DeliveryStoreWithJobs` too. It records the keys in `job_keys`."""
+        self.job_keys.append(job_key)
+        return await self.save(delivery)
 
     async def get(self, delivery_id: str) -> Delivery | None:
         """Make this fake a `DeliveryReader` too. It gives the first delivery with this ID."""
@@ -137,14 +148,25 @@ class InMemoryJobQueue:
     def __init__(self, max_attempts: int = 3) -> None:
         self._max_attempts = max_attempts
         self._rows: dict[int, _JobRow] = {}
+        self._lock = threading.RLock()  # the runner calls the queue from many threads
+
+    def statuses(self) -> dict[int, str]:
+        """The status of each job, for the tests."""
+        with self._lock:
+            return {row.id: row.status for row in self._rows.values()}
 
     def enqueue(self, key: int, delivery_id: str) -> int:
-        row = _JobRow(id=len(self._rows) + 1, key=key, delivery_id=delivery_id)
-        row.run_after = datetime.now(UTC)
-        self._rows[row.id] = row
-        return row.id
+        with self._lock:
+            row = _JobRow(id=len(self._rows) + 1, key=key, delivery_id=delivery_id)
+            row.run_after = datetime.now(UTC)
+            self._rows[row.id] = row
+            return row.id
 
     def claim(self, max_keys: int, lease: timedelta) -> list[Job]:
+        with self._lock:
+            return self._claim(max_keys, lease)
+
+    def _claim(self, max_keys: int, lease: timedelta) -> list[Job]:
         now = datetime.now(UTC)
         for row in self._rows.values():
             if self._lease_ended(row, now) and row.attempts >= self._max_attempts:
@@ -172,23 +194,51 @@ class InMemoryJobQueue:
         return [Job(row.id, row.key, row.delivery_id, row.attempts) for row in claimed]
 
     def complete(self, job_ids: Sequence[int]) -> None:
-        for job_id in job_ids:
-            row = self._rows[job_id]
-            if row.status == "running":
-                row.status = "done"
+        with self._lock:
+            for job_id in job_ids:
+                row = self._rows[job_id]
+                if row.status == "running":
+                    row.status = "done"
 
     def release(self, job_ids: Sequence[int], delay: timedelta) -> None:
-        now = datetime.now(UTC)
-        for job_id in job_ids:
-            row = self._rows[job_id]
-            if row.status != "running":
-                continue
-            if row.attempts >= self._max_attempts:
-                row.status = "failed"
-            else:
-                row.status = "pending"
-                row.run_after = now + delay
+        with self._lock:
+            now = datetime.now(UTC)
+            for job_id in job_ids:
+                row = self._rows[job_id]
+                if row.status != "running":
+                    continue
+                if row.attempts >= self._max_attempts:
+                    row.status = "failed"
+                else:
+                    row.status = "pending"
+                    row.run_after = now + delay
 
     @staticmethod
     def _lease_ended(row: _JobRow, now: datetime) -> bool:
         return row.status == "running" and row.lease_until is not None and row.lease_until <= now
+
+
+class InlineJobRunner:
+    """A `JobRunner` with no threads: `notify` runs all the waiting jobs, in the caller's thread."""
+
+    def __init__(
+        self, queue: JobQueue, handler: JobHandler, settings: JobRunnerSettings | None = None
+    ) -> None:
+        self._queue = queue
+        self._handler = handler
+        self._settings = settings or JobRunnerSettings()
+
+    def start(self) -> None:
+        self.notify()
+
+    def stop(self) -> None:
+        pass
+
+    def notify(self) -> None:
+        while jobs := self._queue.claim(self._settings.max_keys, self._settings.lease):
+            try:
+                result = asyncio.run(self._handler.process(jobs))
+            except Exception:
+                result = BatchResult(done=(), failed=tuple(job.id for job in jobs))
+            self._queue.complete(result.done)
+            self._queue.release(result.failed, self._settings.retry_delay)
