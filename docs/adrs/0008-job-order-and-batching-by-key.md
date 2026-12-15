@@ -12,7 +12,7 @@ Webhooks arrive in parallel and in any order. A pull request can get two events 
 The jobs table gives the exclusion, and the projection guard gives the order. A worker never depends on the order in which jobs reach it.
 
 - **Key.** The `key` of a job is the ID of the pull request. A repository-level event, if we project one, uses the ID of the repository.
-- **One key, one worker.** A claim takes a key only if no job with that key is `running`. It uses `FOR UPDATE SKIP LOCKED`. Two processes never work on one key at the same time.
+- **One key, one worker.** A claim takes a key only if no job with that key is `running`. The claims run one at a time: each claim first takes a Postgres advisory lock (`pg_advisory_xact_lock`) for the length of its transaction. `FOR UPDATE SKIP LOCKED` alone is not enough, because it locks rows and not keys: two claims could lock different jobs of one key, and both would take the key. The exclusion that lasts while a job runs comes from the `running` status and the lease in the table, not from the lock. Two processes never work on one key at the same time.
 - **Per-key batch.** A claim takes all the pending jobs of each key it chooses, and sets them to `running` with a lease.
 - **Newest event only.** For each key, the worker projects the newest event (by the `updated_at` of the pull request, then `received_at`). The older events in the batch change nothing, because of the guard in 0003. A rebuild from all events gives the same rows.
 - **Cross-key batch.** One claim takes up to `max_keys` different keys (a setting). The worker embeds the new or changed texts of all the keys in one call, and then saves them. A key whose text has the same `content_hash` is not embedded.
@@ -31,9 +31,10 @@ The jobs table gives the exclusion, and the projection guard gives the order. A 
 ## Alternatives
 
 - **One job at a time (no batching).** Simple, but it embeds the same pull request again for each event, and it wastes the model on small calls.
-- **An advisory lock for each key.** It works, but it does not take the other pending jobs of the key.
+- **An advisory lock for each key.** The lock ends with the transaction of the claim, but the job runs for much longer, so it cannot give the exclusion.
+- **A table with one row for each key, locked with `SKIP LOCKED`.** Claims can then run at the same time, but it is one more table to keep in step.
 - **Strict order for each key, with blocking on failure.** It is safe for any projection, but one bad job stops all later jobs of its key.
 
 ## Revisit when
 
-A projection cannot use the guard of 0003, or the batches are too big for the memory of the model.
+A projection cannot use the guard of 0003, the batches are too big for the memory of the model, or the claims are so many that the one lock slows them. Then a table with one row for each key is the next step.
