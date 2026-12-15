@@ -212,6 +212,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
+| `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
@@ -691,3 +692,19 @@ curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json'
 - Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score` and `snippet`.
 - The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. A pull request that has no embedding yet is found only by its words.
 - The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
+
+### 10.7 Measure the search
+
+`scripts/evaluate-search.py` runs a set of labelled queries on each way of searching (a variant), and prints a Markdown table. It needs the dev database with the pull requests indexed, and the model (`--extra embedding`):
+
+```sh
+uv run --extra embedding scripts/evaluate-search.py eval/queries/github-repository-indexer.yaml
+uv run --extra embedding scripts/evaluate-search.py eval/queries/github-repository-indexer.yaml --k 3 --variant dense --variant hybrid
+```
+
+- A query set is a YAML file in `eval/queries/`. Each query has the pull requests that a person judged relevant: a number (of the `repository` at the top of the file) or `owner/name#number`. The format is described in `indexer.domain.evaluation.parse_query_set`. The set of this repository needs the backfill of `gitsudo-io/github-repository-indexer` and of `aisrael/sandbox`.
+- The table has the recall at `k` (the share of the relevant pull requests in the first `k` results, `--k`, 10 by default), the MRR (the mean of 1 divided by the rank of the first relevant result), and the p50 and p95 time of the search in milliseconds. The time does not include the embedding of the query. The script also prints the size of the two search indexes, and the relevant pull requests that were not found.
+- The text is also saved to `tmp/eval-DATE.md`, or to `--output`.
+- Variants are in `VARIANTS` in the script: `lexical`, `dense` and `hybrid` (the three modes of the Postgres backend). A new approach is one more entry that builds a `Variant` (a `SearchBackend` and a mode).
+- A small corpus makes `recall@10` look good: with 19 pull requests, the first 10 results are half of the corpus. Use a small `--k` until the corpus is larger.
+- The tests are in `tests/test_evaluation.py`.
