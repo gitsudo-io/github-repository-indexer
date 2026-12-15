@@ -248,6 +248,22 @@ class InMemoryJobQueue:
         return row.status == "running" and row.lease_until is not None and row.lease_until <= now
 
 
+class RecordingRunner:
+    """A `JobRunner` that only records its calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def start(self) -> None:
+        self.calls.append("start")
+
+    def notify(self) -> None:
+        self.calls.append("notify")
+
+    def stop(self) -> None:
+        self.calls.append("stop")
+
+
 class InlineJobRunner:
     """A `JobRunner` with no threads: `notify` runs all the waiting jobs, in the caller's thread."""
 

@@ -62,7 +62,7 @@ from indexer.domain.pull_request_snapshot import (
 
 # The events of one pull request are replayed in the order of their own `updated_at`, and
 # then in the order that they arrived. So the last event of a pull request is the newest one.
-# The SQL is the same as the one of the live projector (see `pull_request_sql.py`).
+# The SQL is the same as the one of the job (see `pull_request_sql.py`).
 SELECT_PULL_REQUEST_EVENTS = """
 SELECT delivery_id, payload
 FROM webhook_events

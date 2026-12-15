@@ -6,7 +6,7 @@ from collections.abc import Callable, Generator
 
 import psycopg
 import pytest
-from fakes import HashEmbedder
+from fakes import HashEmbedder, RecordingRunner
 from fastapi.testclient import TestClient
 from payloads import pr_payload
 from postgres_support import apply_migrations, fresh_database, needs_postgres
@@ -20,22 +20,6 @@ from indexer.webhooks import sign
 SECRET = "It's a Secret to Everybody"
 
 
-class RecordingRunner:
-    """A `JobRunner` that only records its calls."""
-
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    def start(self) -> None:
-        self.calls.append("start")
-
-    def notify(self) -> None:
-        self.calls.append("notify")
-
-    def stop(self) -> None:
-        self.calls.append("stop")
-
-
 @pytest.fixture
 def database_url() -> Generator[str]:
     with fresh_database() as url:
@@ -43,11 +27,10 @@ def database_url() -> Generator[str]:
         yield url
 
 
-def settings_for(url: str, *, run_jobs: bool) -> Settings:
+def settings_for(url: str) -> Settings:
     return Settings(
         github_webhook_secret=SecretStr(SECRET),
         database_url=SecretStr(url),
-        run_jobs=run_jobs,
         job_workers=1,
         job_debounce_ms=10,
     )
@@ -64,7 +47,7 @@ def wait_until(condition: Callable[[], bool], timeout: float = 10.0) -> None:
 @needs_postgres
 def test_the_service_starts_and_stops_the_runner_it_is_given(database_url: str) -> None:
     runner = RecordingRunner()
-    app = create_app(settings=settings_for(database_url, run_jobs=False), job_runner=runner)
+    app = create_app(settings=settings_for(database_url), job_runner=runner)
 
     with TestClient(app):
         assert runner.calls == ["start"]
@@ -73,18 +56,8 @@ def test_the_service_starts_and_stops_the_runner_it_is_given(database_url: str) 
 
 
 @needs_postgres
-def test_the_runner_is_off_by_default(database_url: str) -> None:
-    app = create_app(settings=settings_for(database_url, run_jobs=False))
-
-    with TestClient(app):
-        assert app.state.job_runner is None
-
-
-@needs_postgres
 def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_url: str) -> None:
-    app = create_app(
-        settings=settings_for(database_url, run_jobs=True), embedder=HashEmbedder(1024)
-    )
+    app = create_app(settings=settings_for(database_url), embedder=HashEmbedder(1024))
     payload = pr_payload(pr_id=5, number=3, title="Fix the login bug")
     body = json.dumps(payload).encode()
     headers = {

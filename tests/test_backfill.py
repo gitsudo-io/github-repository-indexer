@@ -13,7 +13,6 @@ import pytest
 from fakes import (
     FakeGitHubClient,
     InMemoryDeliveryStore,
-    InMemoryPullRequestProjection,
 )
 from payloads import rest_pull_request
 from postgres_support import apply_migrations, fresh_database, load_script, needs_postgres
@@ -26,23 +25,23 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.domain.backfill import backfill_delivery
 from indexer.domain.job import job_key
-from indexer.domain.pull_request_snapshot import InvalidPullRequestEventError
+from indexer.domain.pull_request_snapshot import (
+    InvalidPullRequestEventError,
+    parse_pull_request_event,
+)
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_pull_requests import BackfillPullRequests
-from indexer.services.delivery_projector import DeliveryProjector, Outcome
 
 # ---- the synthetic delivery ----
 
 
-def test_a_rest_item_becomes_a_delivery_that_the_projector_reads() -> None:
-    store = InMemoryPullRequestProjection()
+def test_a_rest_item_becomes_a_delivery_that_the_parser_reads() -> None:
     delivery = backfill_delivery(rest_pull_request(pr_id=7, number=3, title="Fix it"))
 
-    outcome = asyncio.run(DeliveryProjector(store).project(delivery))
+    snapshot = parse_pull_request_event(json.loads(delivery.body))
 
-    assert outcome is Outcome.APPLIED
-    assert store.pull_requests[7].title == "Fix it"
-    assert store.pull_requests[7].repository_id == 10
+    assert snapshot.title == "Fix it"
+    assert (snapshot.pull_request_id, snapshot.repository_id) == (7, 10)
     assert (delivery.event, delivery.action) == ("pull_request", "backfill")
     assert delivery.target_id == "10"
     assert job_key(delivery) == 7

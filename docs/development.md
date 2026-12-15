@@ -207,7 +207,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `scripts/migrate-db.py` | Applies the SQL files of `db/migrations/`. See section 9 |
-| `src/indexer/services/` | The use cases: `DeliveryProjector` (updates the data model tables when a delivery arrives) |
+| `src/indexer/services/` | The use cases: `ProcessPullRequestEvents` (the job: projects the events and embeds the pull requests), `BackfillPullRequests`, `SearchPullRequests` and others |
 | `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
@@ -241,7 +241,6 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
 | `INDEXER_SAVE_DELIVERY_FILES` | `false` | When `true`, the application also saves each delivery as files in `INDEXER_TMP_DIR` (section 7), next to the row in Postgres (see 7.2). Postgres is always the main store |
 | `INDEXER_TMP_DIR` | `tmp` | Folder for the delivery files, when `INDEXER_SAVE_DELIVERY_FILES` is `true` (see 7.2) |
-| `INDEXER_RUN_JOBS` | `false` | When `true`, the application runs the job workers in its own process (worker threads). The webhook then saves a job with each `pull_request` event, and the workers project the event and embed the pull request (section 10.4). It needs `INDEXER_DATABASE_URL` and the `jobs` table (migration `0006`) |
 | `INDEXER_JOB_WORKERS` | `2` | The number of worker threads. A pull request always goes to the same worker |
 | `INDEXER_JOB_MAX_KEYS` | `16` | The most pull requests that one claim takes, and so the most texts in one embedding call |
 | `INDEXER_JOB_DEBOUNCE_MS` | `100` | The time that the dispatcher waits after a webhook before it claims, so that events that arrive together become one batch |
@@ -653,14 +652,14 @@ The script embeds a pull request only when it has no row, or when the hash of it
 SELECT pull_request_id, vector_dims(embedding) FROM pull_request_search;
 ```
 
-### 10.4 Run the jobs inside the service
+### 10.4 The jobs inside the service
 
-Set `INDEXER_RUN_JOBS=true` and run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --extra embedding` once, so that the model can load. Then start the service as usual (section 4). Everything runs in this one process; for local development you do not need a second one.
+Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --extra embedding` once, so that the model can load. Then start the service as usual (section 4). The job workers always run, in this one process; for local development you do not need a second one.
 
 - The webhook saves each `pull_request` event and one job in one transaction, and answers `202`. The request does not project: the job does.
 - A dispatcher claims the jobs after the debounce time, and gives each pull request to a worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
 - If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
-- Without `INDEXER_RUN_JOBS`, the request projects as before, and you run `scripts/index-pull-requests.py` by hand. That script also repairs the index and rebuilds it after a model change (`--rebuild`).
+- `scripts/index-pull-requests.py` is not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
 - To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
 
 ### 10.5 Backfill the old pull requests of a repository

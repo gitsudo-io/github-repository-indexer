@@ -6,6 +6,7 @@ They are skipped when it is not reachable.
 
 import asyncio
 
+from fakes import RecordingRunner
 from fastapi.testclient import TestClient
 from postgres_support import LOCAL_URL, needs_postgres
 from psycopg_pool import AsyncConnectionPool
@@ -32,7 +33,8 @@ def client_with(url: str | None) -> TestClient:
         github_webhook_secret=SecretStr("test-secret"),
         database_url=SecretStr(url) if url else None,
     )
-    return TestClient(create_app(settings=settings))
+    # The runner is a fake: a real one would wait for the database that is down.
+    return TestClient(create_app(settings=settings, job_runner=RecordingRunner()))
 
 
 def test_check_is_false_when_postgres_is_down() -> None:

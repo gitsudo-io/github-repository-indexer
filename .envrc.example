@@ -17,10 +17,9 @@ export INDEXER_LOG_LEVEL='info'
 # start without it. Run `uv run scripts/migrate-db.py` once to make the tables.
 export INDEXER_DATABASE_URL='postgresql://indexer:indexer@127.0.0.1:5432/indexer'
 
-# Run the job workers inside the service (one process, worker threads). They project the events
-# and embed the pull requests. They need the `jobs` table, so run `uv run scripts/migrate-db.py`
-# first. You can also set INDEXER_JOB_WORKERS, INDEXER_JOB_MAX_KEYS and INDEXER_JOB_DEBOUNCE_MS.
-export INDEXER_RUN_JOBS='true'
+# The job workers run inside the service (one process, worker threads). They project the events
+# and embed the pull requests. You can set INDEXER_JOB_WORKERS, INDEXER_JOB_MAX_KEYS and
+# INDEXER_JOB_DEBOUNCE_MS.
 
 # Also save each delivery as files in tmp/ (a copy for debugging; Postgres stays the main store).
 export INDEXER_SAVE_DELIVERY_FILES='true'
