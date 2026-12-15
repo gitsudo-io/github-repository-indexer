@@ -287,6 +287,39 @@ The foreign keys wait until the commit, so a table that other tables point to ca
 - The `status` column of `webhook_events` does not show if a projection worked. It stays `received`. The log shows the outcome.
 - The projection runs inside the request, before the answer. It is one short transaction. If it becomes slow, move it to a worker (stage 3).
 
+## The search index
+
+`pull_request_search` is a projection of `pull_requests`, as `pull_requests` is a projection of the events. So the chain is: events, then `pull_requests`, then `pull_request_search`. We can delete it and make it again from `pull_requests` at any time. The search queries (lexical, semantic and hybrid) and `/search` are not built yet. Today the table is filled and indexed.
+
+| Column | Notes |
+| :-- | :-- |
+| `pull_request_id` | The primary key. It references `pull_requests`, with no `ON DELETE` rule |
+| `title`, `body` | A copy of the text that was indexed. If it differs from the pull request, the row is out of date |
+| `content_hash` | The SHA-256 of the search text: the title, a blank line, and the body |
+| `embedding` | `vector(1024)`, from Qwen3-Embedding-0.6B. NULL until it is embedded. An HNSW index with `vector_cosine_ops` serves the search by cosine distance (`<=>`) |
+| `tsv` | A `tsvector` that the database makes from `title` (weight A) and `body` (weight B), with the `english` configuration. A GIN index serves it. A word in the title ranks higher than the same word in the body |
+
+Migration `0005-create-pull-request-search.sql` makes the table and the extension `vector`. The Postgres image is `pgvector/pgvector:pg17`.
+
+```mermaid
+flowchart LR
+    prs[("pull_requests")] --> stale["PullRequestSearchIndex.stale<br/>(no row, or a different title or body)"]
+    stale --> indexer["PullRequestIndexer"]
+    indexer --> embedder["Embedder.embed_documents"]
+    embedder --> save["PullRequestSearchIndex.save"]
+    save --> search[("pull_request_search")]
+```
+
+| Part | Kind | Where |
+| :-- | :-- | :-- |
+| `IndexablePullRequest` | Domain | `src/indexer/domain/pull_request_search.py` |
+| `PullRequestSearchIndex` | Port (outbound) | `src/indexer/ports/pull_request_search_index.py` |
+| `PullRequestSearchIndexPostgresAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/pull_request_search_index_postgres_adapter.py` |
+| `PullRequestIndexer` | Use case | `src/indexer/services/pull_request_indexer.py` |
+| `scripts/index-pull-requests.py` | Composition root (a script) | `scripts/index-pull-requests.py` |
+
+A rebuild of `pull_requests` keeps the search rows, because embedding is slow. The rebuild writes the same pull requests again, and the checks of the foreign key wait until the end of its transaction. Run `scripts/index-pull-requests.py` after it, to index the pull requests whose title or body changed. Use `--rebuild` to make the whole table again.
+
 ## What is not here yet
 
 - The service layer has one use case, `DeliveryProjector`. The listener still calls the `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
