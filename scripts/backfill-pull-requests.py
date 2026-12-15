@@ -1,6 +1,6 @@
 """Read the pull requests of a repository from GitHub, and queue them for indexing.
 
-Usage: uv run scripts/backfill-pull-requests.py OWNER/REPO [--since 2026-01-01]
+Usage: uv run scripts/backfill-pull-requests.py OWNER/REPO [--since 2026-01-01] [--no-cache]
        uv run scripts/backfill-pull-requests.py https://github.com/OWNER/REPO
 
 The repository is `OWNER/REPO`, or the URL of its page on github.com, with or without the scheme
@@ -18,6 +18,14 @@ You can run the script again at any time. A pull request that did not change has
 delivery ID, so its event is saved once. It gets one more job, and the job does not embed it
 again because its text has the same hash.
 
+The script remembers the ETag of each page that GitHub gave, in the file `tmp/github-etags.csv`
+(git ignores `tmp/`). On the next run it asks GitHub "has this page changed?", and GitHub answers
+`304 Not Modified` for a page that did not change. The script then skips the page, and the
+request does not count against the rate limit. A page is remembered only after all its pull
+requests were saved. `--no-cache` reads every page again and does not use or change the file.
+Use it, or delete the file, if you deleted rows of `webhook_events` and want the pull requests
+back.
+
 `--since` is a date or a time with a time zone (for example `2026-01-01` or
 `2026-01-01T12:00:00+00:00`). A date has the time zone UTC. The script reads only the pull
 requests that were updated on or after it. Without `--since`, it reads all of them.
@@ -34,6 +42,7 @@ import asyncio
 import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import psycopg
 from psycopg_pool import AsyncConnectionPool
@@ -45,19 +54,29 @@ from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHt
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_pull_requests import BackfillPullRequests, BackfillResult
 
+ETAG_FILE = Path(__file__).resolve().parent.parent / "tmp" / "github-etags.csv"
+
 
 async def backfill(
-    url: str, token: str | None, owner: str, repository: str, since: datetime | None
-) -> BackfillResult:
-    github = GitHubClientHttpxAdapter(token)
-    try:
-        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
-        async with pool:
-            await pool.open()
+    url: str,
+    token: str | None,
+    owner: str,
+    repository: str,
+    since: datetime | None,
+    *,
+    use_cache: bool = True,
+) -> tuple[BackfillResult, int]:
+    """Run the backfill. Give the result and the number of pages that GitHub said did not change."""
+    pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+    async with pool:
+        await pool.open()
+        github = GitHubClientHttpxAdapter(token, etag_file=ETAG_FILE if use_cache else None)
+        try:
             use_case = BackfillPullRequests(github, DeliveryStorePostgresAdapter(pool))
-            return await use_case.run(owner, repository, since=since)
-    finally:
-        await github.aclose()
+            result = await use_case.run(owner, repository, since=since)
+            return result, github.pages_not_modified
+        finally:
+            await github.aclose()
 
 
 def repository_name(value: str) -> tuple[str, str]:
@@ -98,6 +117,11 @@ def main(argv: list[str] | None = None) -> int:
         help="OWNER/REPO, or the URL of the repository on github.com",
     )
     parser.add_argument("--since", type=moment, help="only pull requests updated on or after this")
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="read every page again, and do not use or change the remembered ETags",
+    )
     args = parser.parse_args(argv)
 
     url = os.environ.get("INDEXER_DATABASE_URL")
@@ -107,11 +131,16 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get("INDEXER_GITHUB_TOKEN") or None
     owner, name = args.repository
     try:
-        result = asyncio.run(backfill(url, token, owner, name, args.since))
+        result, not_modified = asyncio.run(
+            backfill(url, token, owner, name, args.since, use_cache=not args.no_cache)
+        )
     except (psycopg.Error, GitHubError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print(f"queued {result.saved} pull requests ({result.skipped} skipped)")
+    print(
+        f"queued {result.saved} pull requests ({result.skipped} skipped, "
+        f"{not_modified} pages not modified)"
+    )
     return 0
 
 
