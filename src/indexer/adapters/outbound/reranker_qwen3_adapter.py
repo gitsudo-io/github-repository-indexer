@@ -13,6 +13,11 @@ DEFAULT_TASK = (
 )
 """The instruction that the model reads with each pair."""
 
+SEARCH_TASK = (
+    "Given a search query, judge whether this GitHub pull request is what the person looks for"
+)
+"""The instruction for a typed search phrase (not a pull request) as the query."""
+
 MAX_DOCUMENT_TOKENS = 1024
 """Tokens. A longer document is cut. The instruction and the query are never cut."""
 
@@ -93,7 +98,9 @@ class RerankerQwen3Adapter:
             model.device
         )
         with torch.inference_mode():
-            logits = model(**inputs).logits[:, -1, :]
+            # Only the last position is needed. Without `logits_to_keep`, the model makes the
+            # logits of the whole vocabulary for each token: gigabytes for a long document.
+            logits = model(**inputs, logits_to_keep=1).logits[:, -1, :]
         pair = torch.stack([logits[:, no_id], logits[:, yes_id]], dim=1)
         return torch.softmax(pair.float(), dim=1)[:, 1].tolist()
 

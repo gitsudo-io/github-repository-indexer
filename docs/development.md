@@ -689,9 +689,10 @@ curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json'
   -d '{"query": "retry logic", "repository": "gitsudo-io/github-repository-indexer", "limit": 5}'
 ```
 
-- `mode`: `hybrid` (the default), `lexical` (words only, no model) or `dense` (meaning only). Hybrid takes the best 50 results of each part and fuses them with reciprocal rank fusion (RRF, constant 60). The scores of two modes are not comparable.
+- `mode`: `hybrid` (the default), `lexical` (words only, no embedding model) or `dense` (meaning only). Hybrid takes the best 50 results of each part and fuses them with reciprocal rank fusion (RRF, constant 60). The scores of two modes are not comparable.
 - Filters: `repository` (`owner/name`), `state` (`open` or `closed`), and `label` (`labels` in the JSON body). A pull request must have all the labels. `limit` is 1 to 50 (the default is 10).
-- Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score` and `snippet`.
+- Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score`, `rerank_score` and `snippet`.
+- `rerank` (`true` by default): the search takes the best 10 results (or `limit`, if it is more), and a reranker (section 10.8) puts them in a better order. The results are then in the order of `rerank_score` (0 to 1). `score` stays the score of the search. With `rerank=false`, `rerank_score` is `null`, and the search is as fast as before. The reranker reads the title and the first 800 characters of the body. The first reranked search loads the model (about 5 seconds), and the next ones take about 1 to 2 seconds. A search with `rerank=true` needs `uv sync --extra embedding`, also in `lexical` mode.
 - The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. A pull request that has no embedding yet is found only by its words.
 - The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
 
@@ -704,6 +705,7 @@ uv run scripts/search-pull-requests.py "cache" --mode all
 ```
 
 - Without `--repository`, the search covers all the repositories that the service indexed. Use `--repository owner/name` to search one repository.
+- The script reranks by default, and prints the `rerank_score`. Use `--no-rerank` for the score of the search alone.
 - Without `--mode`, the script uses `hybrid`. `--mode all` runs the three modes, one after the other, so that you can compare them.
 - The other options are `--state`, `--label` (can be repeated), `--limit` (5 by default) and `--url` (by default `http://127.0.0.1:INDEXER_PORT`).
 
@@ -719,16 +721,16 @@ uv run --extra embedding scripts/evaluate-search.py eval/queries/github-reposito
 - A query set is a YAML file in `eval/queries/`. Each query has the pull requests that a person judged relevant: a number (of the `repository` at the top of the file) or `owner/name#number`. The format is described in `indexer.domain.evaluation.parse_query_set`. The set of this repository needs the backfill of `gitsudo-io/github-repository-indexer` and of `aisrael/sandbox`.
 - The table has the recall at `k` (the share of the relevant pull requests in the first `k` results, `--k`, 10 by default), the MRR (the mean of 1 divided by the rank of the first relevant result), and the p50 and p95 time of the search in milliseconds. The time does not include the embedding of the query. The script also prints the size of the two search indexes, and the relevant pull requests that were not found.
 - The text is also saved to `tmp/eval-DATE.md`, or to `--output`.
-- Variants are in `VARIANTS` in the script: `lexical`, `dense` and `hybrid` (the three modes of the Postgres backend). A new approach is one more entry that builds a `Variant` (a `SearchBackend` and a mode).
+- Variants are in `VARIANTS` in the script: `lexical`, `dense` and `hybrid` (the three modes of the Postgres backend), and the same three with a reranker: `lexical-rerank`, `dense-rerank` and `hybrid-rerank` (`RerankingSearchBackend`). The time of a `-rerank` variant includes the reranker. A new approach is one more entry that builds a `Variant` (a `SearchBackend` and a mode).
 - A small corpus makes `recall@10` look good: with 19 pull requests, the first 10 results are half of the corpus. Use a small `--k` until the corpus is larger.
 - The tests are in `tests/test_evaluation.py`.
 
 ### 10.8 The reranker
 
-A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. Nothing in the service uses it yet (stage 4.2 and later will).
+A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. `/search` uses it when `rerank` is true (section 10.6). Stage 4.2 and later will use it too.
 
 - The port is `Reranker.score(query, documents)`. It returns one score for each document, in the same order. It does not sort.
 - `RerankerQwen3Adapter` runs `Qwen/Qwen3-Reranker-0.6B` on this machine. It needs `uv sync --extra embedding`. The first use downloads the model, and it loads on the first call. The model answers `yes` or `no`, and the score is the probability of `yes`. The task text is the argument `task` (the default asks whether two pull requests are related). A document is cut at 1024 tokens; the task and the query are never cut.
-- On a laptop, 10 short titles take about 0.7 to 0.9 seconds.
+- On a laptop, 10 titles take about 0.7 to 0.9 seconds, and 10 titles with 800 characters of body take about 2 seconds. `/search` uses a different task text, `SEARCH_TASK` (the query is a phrase, not a pull request).
 - The task asks if two pull requests are related. A plain search phrase against a title gets low scores, but the order is still useful. Use a pull request as the query for the best results.
 - The tests are in `tests/test_reranker.py`: one contract, run on `FakeReranker` always and on the real model with `uv run --extra embedding pytest -m slow tests/test_reranker.py`.
