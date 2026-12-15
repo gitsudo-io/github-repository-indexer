@@ -9,7 +9,7 @@ We need a way to make and change the schema, to apply it in tests and CI, and to
 
 ## Decision
 
-**Format.** A migration is a plain SQL file, `db/migrations/NNNN-description.sql`, in the order of its number. The script `scripts/migrate-db.py` applies the files that are new, each in a transaction, and records them in a `migrations` table with the size, the modification time and a SHA-1 of the file. No ORM and no migration library.
+**Format.** A migration is a plain SQL file, `db/migrations/NNNN-description.sql`, in the order of its number. The script `scripts/migrate-db.py` applies the files that are new, each in a transaction, and records them in a `migrations` table with the size, the modification time and a SHA-256 of the file. No ORM and no migration library.
 
 **Forward only.** To undo a change, we add a new migration. The script warns (and with `--strict`, fails) when a file that was applied has changed, when a new file sorts before an applied one, or when an applied file is gone. It never applies a changed file again.
 
