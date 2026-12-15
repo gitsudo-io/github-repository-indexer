@@ -211,6 +211,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
+| `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
@@ -654,3 +655,19 @@ Set `INDEXER_RUN_JOBS=true` and run `uv run scripts/migrate-db.py` (it makes the
 - If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
 - Without `INDEXER_RUN_JOBS`, the request projects as before, and you run `scripts/index-pull-requests.py` by hand. That script also repairs the index and rebuilds it after a model change (`--rebuild`).
 - To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
+
+### 10.5 Backfill the old pull requests of a repository
+
+A webhook only tells us about pull requests that change after the webhook exists. To index the older ones, read them from the GitHub REST API:
+
+```sh
+uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer
+uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer --since 2026-01-01
+```
+
+The script saves each pull request as a synthetic `pull_request` event (the action is `backfill`, and the delivery ID is `backfill-{repository ID}-{number}-{time of the last update}`) and one job, in one transaction. It does not project or embed. The job workers of the service do that (section 10.4), the same way as for a real event. If the service is not running, the jobs wait in the `jobs` table. Because the events are in `webhook_events`, `scripts/rebuild-tables.py` keeps the backfilled pull requests.
+
+- `INDEXER_DATABASE_URL` is required. `INDEXER_GITHUB_TOKEN` is optional: a public repository works without it, but GitHub then gives only 60 requests for each hour (a page has 100 pull requests). When GitHub says that the limit is reached, the script waits until the limit resets (for up to two minutes), and then stops with an error.
+- You can run the script again. A pull request that did not change keeps its delivery ID, so its event is saved once. It gets one more job, and the job does not embed it again because the hash of its text is the same.
+- `--since` stops the reading at the first pull request that was updated before the date.
+- The tests are in `tests/test_backfill.py`. They use `httpx2.MockTransport`, so they do not call GitHub.

@@ -48,3 +48,12 @@ def label_payload(name: str, *, description: str | None = None, color: str = "d7
         "default": False,
         "description": description,
     }
+
+
+def rest_pull_request(**kwargs: Any) -> dict[str, Any]:
+    """An item of `GET /repos/{owner}/{repo}/pulls`: a pull request with `base.repo`, and no
+    `repository` object. The arguments are the ones of `pr_payload`."""
+    payload = pr_payload(**kwargs)
+    item = payload["pull_request"]
+    item["base"] = {"ref": "main", "repo": payload["repository"]}
+    return item

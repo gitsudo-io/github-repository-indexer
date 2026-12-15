@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     port: int = 8080
     log_level: LogLevel = "info"
     github_webhook_secret: SecretStr | None = None
+    github_token: SecretStr | None = None
+    """A GitHub token for the REST API. Only the backfill script uses it. It is optional."""
     tmp_dir: Path = Path("tmp")
     database_url: SecretStr | None = None
     save_delivery_files: bool = False
