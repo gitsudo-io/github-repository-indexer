@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 
 import httpx2
 import pytest
-from fakes import FakeGitHubClient, InMemoryDeliveryStore, InMemoryPullRequestProjection
+from fakes import (
+    FakeGitHubClient,
+    InMemoryDeliveryStore,
+    InMemoryEtagStore,
+    InMemoryPullRequestProjection,
+)
 from payloads import rest_pull_request
 from postgres_support import apply_migrations, fresh_database, load_script, needs_postgres
 from psycopg_pool import AsyncConnectionPool
@@ -17,10 +22,12 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryReaderPostgresAdapter,
     DeliveryStorePostgresAdapter,
 )
+from indexer.adapters.outbound.etag_store_postgres_adapter import EtagStorePostgresAdapter
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.domain.backfill import backfill_delivery
 from indexer.domain.job import job_key
 from indexer.domain.pull_request_snapshot import InvalidPullRequestEventError
+from indexer.ports.etag_store import CachedPage
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_pull_requests import BackfillPullRequests
 from indexer.services.delivery_projector import DeliveryProjector, Outcome
@@ -229,6 +236,139 @@ def test_in_postgres_a_rerun_keeps_one_event_and_the_job_reads_it(url: str) -> N
     assert [action for _, action in events] == ["backfill"]  # one event, not two
     assert jobs == 2  # a rerun adds a job. The job does not embed it again: the hash is the same.
     assert title == "Old one"
+
+
+# ---- the ETags of the pages ----
+
+PAGE_1 = (
+    "https://api.github.test/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100"
+)
+PAGE_2 = "https://api.github.test/repos/o/r/pulls?page=2"
+
+
+def etag_client(
+    handler: Callable[[httpx2.Request], httpx2.Response], store: InMemoryEtagStore | None
+) -> GitHubClientHttpxAdapter:
+    http = httpx2.AsyncClient(
+        base_url="https://api.github.test", transport=httpx2.MockTransport(handler)
+    )
+    return GitHubClientHttpxAdapter(client=http, etags=store)
+
+
+def two_pages(
+    request: httpx2.Request, *, changed: bool = False, seen: list[httpx2.Request] | None = None
+) -> httpx2.Response:
+    """Two pages. The ETag of page 1 is `"a"`. Page 2 has the ETag `"b"`, or `"c"` if changed."""
+    if seen is not None:
+        seen.append(request)
+    if request.url.params.get("page") == "2":
+        tag = '"c"' if changed else '"b"'
+        if request.headers.get("if-none-match") == tag:
+            return httpx2.Response(304)
+        return httpx2.Response(200, json=[rest_pull_request(pr_id=3)], headers={"ETag": tag})
+    if request.headers.get("if-none-match") == '"a"':
+        return httpx2.Response(304)
+    link = f'<{PAGE_2}>; rel="next"'
+    items = [rest_pull_request(pr_id=1), rest_pull_request(pr_id=2)]
+    return httpx2.Response(200, json=items, headers={"Link": link, "ETag": '"a"'})
+
+
+def test_the_client_keeps_the_etag_of_each_page_with_its_next_link() -> None:
+    store = InMemoryEtagStore()
+
+    assert collect(etag_client(two_pages, store)) == [1, 2, 3]
+
+    assert store.pages == {
+        PAGE_1: CachedPage(etag='"a"', next_url=PAGE_2),
+        PAGE_2: CachedPage(etag='"b"', next_url=None),
+    }
+
+
+def test_a_page_that_did_not_change_is_skipped_and_the_next_page_is_still_read() -> None:
+    store = InMemoryEtagStore()
+    collect(etag_client(two_pages, store))
+    seen: list[httpx2.Request] = []
+    client = etag_client(lambda request: two_pages(request, changed=True, seen=seen), store)
+
+    assert collect(client) == [3]  # page 1 gave 304, so only page 2 gave items
+
+    assert [r.headers.get("if-none-match") for r in seen] == ['"a"', '"b"']
+    assert client.pages_not_modified == 1
+    assert store.pages[PAGE_2].etag == '"c"'
+
+
+def test_when_no_page_changed_no_item_comes_back() -> None:
+    store = InMemoryEtagStore()
+    collect(etag_client(two_pages, store))
+    client = etag_client(two_pages, store)
+
+    assert collect(client) == []
+
+    assert client.pages_not_modified == 2
+
+
+def test_a_page_is_not_remembered_until_the_caller_took_all_its_items() -> None:
+    store = InMemoryEtagStore()
+    client = etag_client(two_pages, store)
+
+    async def take_one() -> None:
+        async for _ in client.list_pull_requests("o", "r"):
+            break  # a failure in the middle of the first page
+
+    asyncio.run(take_one())
+
+    assert store.pages == {}
+    assert collect(etag_client(two_pages, store)) == [1, 2, 3]  # nothing was hidden
+
+
+def test_a_page_that_stops_at_since_is_not_remembered() -> None:
+    store = InMemoryEtagStore()
+    items = [rest_pull_request(pr_id=1, updated_at="2026-12-01T12:00:00Z")]
+    client = etag_client(
+        lambda request: httpx2.Response(200, json=items, headers={"ETag": '"a"'}), store
+    )
+
+    assert collect(client, since=datetime(2026, 12, 5, tzinfo=UTC)) == []
+
+    assert store.pages == {}
+
+
+def test_the_client_sends_no_if_none_match_without_a_store() -> None:
+    seen: list[httpx2.Request] = []
+
+    collect(etag_client(lambda request: two_pages(request, seen=seen), None))
+
+    assert all("if-none-match" not in r.headers for r in seen)
+
+
+def test_an_answer_without_an_etag_is_not_remembered() -> None:
+    store = InMemoryEtagStore()
+
+    collect(etag_client(lambda request: httpx2.Response(200, json=[]), store))
+
+    assert store.pages == {}
+
+
+@needs_postgres
+def test_the_postgres_store_keeps_and_replaces_a_page() -> None:
+    async def run(url: str) -> list[CachedPage | None]:
+        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+        async with pool:
+            await pool.open()
+            store = EtagStorePostgresAdapter(pool)
+            before = await store.get(PAGE_1)
+            await store.put(PAGE_1, CachedPage(etag='"a"', next_url=PAGE_2))
+            first = await store.get(PAGE_1)
+            await store.put(PAGE_1, CachedPage(etag='"z"', next_url=None))
+            return [before, first, await store.get(PAGE_1)]
+
+    with fresh_database() as url:
+        apply_migrations(url)
+        before, first, second = asyncio.run(run(url))
+
+    assert before is None
+    assert first == CachedPage(etag='"a"', next_url=PAGE_2)
+    assert second == CachedPage(etag='"z"', next_url=None)
 
 
 # ---- the repository argument of the script ----

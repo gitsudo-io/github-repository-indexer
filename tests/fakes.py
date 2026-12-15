@@ -14,6 +14,7 @@ from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 from indexer.domain.search import SearchFilters, SearchHit, SearchMode
+from indexer.ports.etag_store import CachedPage
 from indexer.ports.job_handler import JobHandler
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
@@ -301,6 +302,19 @@ class FakeGitHubClient:
             if since is not None and datetime.fromisoformat(item["updated_at"]) < since:
                 return
             yield item
+
+
+class InMemoryEtagStore:
+    """An `EtagStore` that keeps the pages in a dict."""
+
+    def __init__(self) -> None:
+        self.pages: dict[str, CachedPage] = {}
+
+    async def get(self, url: str) -> CachedPage | None:
+        return self.pages.get(url)
+
+    async def put(self, url: str, page: CachedPage) -> None:
+        self.pages[url] = page
 
 
 @dataclass
