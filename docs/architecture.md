@@ -324,6 +324,8 @@ flowchart LR
 | `SearchMode`, `SearchFilters`, `SearchHit` | Domain | `src/indexer/domain/search.py` |
 | `SearchBackend` | Port (outbound) | `src/indexer/ports/search_backend.py` |
 | `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
+| `Reranker` | Port (outbound; scores a query and documents) | `src/indexer/ports/reranker.py` |
+| `RerankerQwen3Adapter` | Adapter (outbound; Qwen3-Reranker, yes/no probability) | `src/indexer/adapters/outbound/reranker_qwen3_adapter.py` |
 | `SearchPullRequests` | Use case (embeds the query, asks the backend) | `src/indexer/services/search_pull_requests.py` |
 | `GET` and `POST /search` | Adapter (inbound) | `src/indexer/search.py` |
 | `LabelledQuery`, `VariantReport`, recall, MRR, percentiles | Domain (the measures of a search) | `src/indexer/domain/evaluation.py` |

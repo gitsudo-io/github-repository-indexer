@@ -84,6 +84,16 @@ class HashEmbedder:
         return [value / length for value in vector]
 
 
+class FakeReranker:
+    """A `Reranker` that scores the share of the query words that the document has. No model."""
+
+    async def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        words = set(query.lower().split())
+        if not words:
+            return [0.0 for _ in documents]
+        return [len(words & set(document.lower().split())) / len(words) for document in documents]
+
+
 class InMemoryPullRequestSearchIndex:
     """A `PullRequestSearchIndex` over a dict of pull requests, with no database.
 

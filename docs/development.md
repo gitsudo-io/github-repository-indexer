@@ -212,6 +212,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
+| `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.8 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
@@ -721,3 +722,13 @@ uv run --extra embedding scripts/evaluate-search.py eval/queries/github-reposito
 - Variants are in `VARIANTS` in the script: `lexical`, `dense` and `hybrid` (the three modes of the Postgres backend). A new approach is one more entry that builds a `Variant` (a `SearchBackend` and a mode).
 - A small corpus makes `recall@10` look good: with 19 pull requests, the first 10 results are half of the corpus. Use a small `--k` until the corpus is larger.
 - The tests are in `tests/test_evaluation.py`.
+
+### 10.8 The reranker
+
+A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. Nothing in the service uses it yet (stage 4.2 and later will).
+
+- The port is `Reranker.score(query, documents)`. It returns one score for each document, in the same order. It does not sort.
+- `RerankerQwen3Adapter` runs `Qwen/Qwen3-Reranker-0.6B` on this machine. It needs `uv sync --extra embedding`. The first use downloads the model, and it loads on the first call. The model answers `yes` or `no`, and the score is the probability of `yes`. The task text is the argument `task` (the default asks whether two pull requests are related). A document is cut at 1024 tokens; the task and the query are never cut.
+- On a laptop, 10 short titles take about 0.7 to 0.9 seconds.
+- The task asks if two pull requests are related. A plain search phrase against a title gets low scores, but the order is still useful. Use a pull request as the query for the best results.
+- The tests are in `tests/test_reranker.py`: one contract, run on `FakeReranker` always and on the real model with `uv run --extra embedding pytest -m slow tests/test_reranker.py`.
