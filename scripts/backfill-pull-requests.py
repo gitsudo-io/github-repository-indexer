@@ -10,7 +10,7 @@ accepted. Only github.com is supported.
 The script calls the GitHub REST API (`GET /repos/{owner}/{repo}/pulls?state=all`). It saves
 each pull request as a synthetic `pull_request` event (action `backfill`) with a job, in one
 transaction. The service does the rest, as for a real webhook: its job workers project the pull
-request and index it (`INDEXER_RUN_JOBS=true`). If the service is not running, the jobs wait in
+request and index it. If the service is not running, the jobs wait in
 the table `jobs` until it runs. Because the events are in `webhook_events`, a rebuild of the
 tables (scripts/rebuild-tables.py) keeps the backfilled pull requests.
 

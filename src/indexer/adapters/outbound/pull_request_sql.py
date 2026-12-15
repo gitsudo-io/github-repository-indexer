@@ -1,6 +1,6 @@
 """The SQL that writes a `PullRequestSnapshot` to the tables of the data model.
 
-The live projector (`PullRequestProjectionPostgresAdapter`) and the rebuild script
+The job (through `PullRequestProjectionPostgresAdapter`) and the rebuild script
 (`scripts/rebuild-tables.py`) both use it, so they write the same rows.
 """
 

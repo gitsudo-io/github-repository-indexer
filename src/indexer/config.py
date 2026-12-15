@@ -31,8 +31,6 @@ class Settings(BaseSettings):
     tmp_dir: Path = Path("tmp")
     database_url: SecretStr | None = None
     save_delivery_files: bool = False
-    run_jobs: bool = False
-    """Run the job workers inside the service (needs `INDEXER_DATABASE_URL`)."""
     job_workers: int = 2
     job_max_keys: int = 16
     job_debounce_ms: int = 100

@@ -47,7 +47,6 @@ from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
 from indexer.ports.reranker import Reranker
 from indexer.search import router as search_router
-from indexer.services.delivery_projector import DeliveryProjector
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
 from indexer.services.search_pull_requests import SearchPullRequests
@@ -142,10 +141,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await require_vector_extension(settings.database_url.get_secret_value())
     if app.state.delivery_store is None:
         app.state.delivery_store = make_delivery_store(settings, pool)
-    if app.state.projector is None and pool is not None:
-        app.state.projector = DeliveryProjector(PullRequestProjectionPostgresAdapter(pool))
     embedder: Embedder | None = app.state.embedder
-    if embedder is None and (pool is not None or settings.run_jobs):
+    if embedder is None and pool is not None:
         # The model loads on the first use, so this costs nothing at start-up. The jobs and the
         # search share this one embedder.
         embedder = EmbedderQwen3Adapter()
@@ -158,8 +155,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             backend, embedder, RerankingSearchBackend(backend, app.state.reranker)
         )
     queue_pool: ConnectionPool | None = None
-    if app.state.job_runner is None and settings.run_jobs:
-        assert embedder is not None  # Set above: `run_jobs` is on.
+    if app.state.job_runner is None and pool is not None:
+        assert embedder is not None  # Set above: there is a pool.
         queue_pool = make_queue_pool(settings)
         app.state.job_runner = make_job_runner(settings, queue_pool, embedder)
     runner: JobRunner | None = app.state.job_runner
@@ -206,11 +203,7 @@ class MissingDatabaseUrlError(RuntimeError):
 
 def make_queue_pool(settings: Settings) -> ConnectionPool:
     """Make the sync pool that the queue uses, from the worker threads. `lifespan` opens it."""
-    if settings.database_url is None:
-        raise MissingDatabaseUrlError(
-            "INDEXER_RUN_JOBS needs INDEXER_DATABASE_URL. "
-            "Set it (see docs/development.md, section 8) and start the service again."
-        )
+    assert settings.database_url is not None  # The jobs run only when there is a database.
     return ConnectionPool(settings.database_url.get_secret_value(), open=False)
 
 
@@ -275,7 +268,6 @@ def create_app(
     settings: Settings | None = None,
     readiness_checks: dict[str, ReadinessCheck] | None = None,
     delivery_store: DeliveryStore | None = None,
-    projector: DeliveryProjector | None = None,
     job_runner: JobRunner | None = None,
     embedder: Embedder | None = None,
     search: SearchPullRequests | None = None,
@@ -287,11 +279,9 @@ def create_app(
     the service does not start without `INDEXER_DATABASE_URL`. With
     `INDEXER_SAVE_DELIVERY_FILES=true`, it also saves the files in `INDEXER_TMP_DIR`.
 
-    `projector` updates the tables of the data model when a delivery arrives. The default uses
-    Postgres (it needs the pool, so there is none without `INDEXER_DATABASE_URL`).
-
-    `job_runner` runs the jobs. The default is a Pykka runner that works only when
-    `INDEXER_RUN_JOBS=true` (it needs the database). It runs in this process, in worker threads.
+    `job_runner` runs the jobs. The default is a Pykka runner that runs in this process, in
+    worker threads, when there is a database. A pull request event saves a job, and the job
+    projects the event and indexes the pull request.
     `embedder` is the one that the default runner and the search use; the default is the Qwen3
     adapter.
 
@@ -307,11 +297,10 @@ def create_app(
     configure_logging(app.state.settings.log_level)
     app.state.database_pool = make_database_pool(app.state.settings)
     app.state.delivery_store = delivery_store  # None: `lifespan` makes the default store
-    app.state.projector = projector  # None: `lifespan` makes the default projector
-    app.state.job_runner = job_runner  # None: `lifespan` makes the default one if it is enabled
+    app.state.job_runner = job_runner  # None: `lifespan` makes a default one
     app.state.embedder = embedder
     app.state.reranker = reranker
-    app.state.search = search  # None: `lifespan` makes the default one if there is a database
+    app.state.search = search  # None: `lifespan` makes a default one
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(

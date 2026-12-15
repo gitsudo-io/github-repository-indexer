@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 import pytest
-from fakes import InMemoryDeliveryStore, InMemoryPullRequestProjection
+from fakes import InMemoryDeliveryStore, RecordingRunner
 from fastapi.testclient import TestClient
 from payloads import pr_payload
 from pydantic import SecretStr
@@ -13,24 +13,9 @@ from indexer.app import JobsNeedAJobStoreError, create_app
 from indexer.config import Settings
 from indexer.domain.delivery import Delivery
 from indexer.domain.job import job_key
-from indexer.services.delivery_projector import DeliveryProjector
 from indexer.webhooks import sign
 
 SECRET = "It's a Secret to Everybody"
-
-
-class RecordingRunner:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    def start(self) -> None:
-        self.calls.append("start")
-
-    def notify(self) -> None:
-        self.calls.append("notify")
-
-    def stop(self) -> None:
-        self.calls.append("stop")
 
 
 def delivery(body: object, event: str = "pull_request") -> Delivery:
@@ -59,11 +44,9 @@ class Setup:
     def __init__(self) -> None:
         self.store = InMemoryDeliveryStore()
         self.runner = RecordingRunner()
-        self.projection = InMemoryPullRequestProjection()
         app = create_app(
             settings=Settings(github_webhook_secret=SecretStr(SECRET)),
             delivery_store=self.store,
-            projector=DeliveryProjector(self.projection),
             job_runner=self.runner,
         )
         self.client = TestClient(app)
@@ -84,13 +67,6 @@ def test_a_pull_request_event_saves_a_job_and_wakes_the_runner(setup: Setup) -> 
     assert setup.runner.calls == ["start", "notify", "stop"]
 
 
-def test_the_request_does_not_project_when_a_job_does(setup: Setup) -> None:
-    with setup.client:
-        post(setup.client, pr_payload(pr_id=5))
-
-    assert setup.projection.pull_requests == {}
-
-
 def test_another_event_is_saved_and_gets_no_job(setup: Setup) -> None:
     with setup.client:
         response = post(setup.client, {"ref": "refs/heads/main"}, event="push")
@@ -101,19 +77,16 @@ def test_another_event_is_saved_and_gets_no_job(setup: Setup) -> None:
     assert setup.runner.calls == ["start", "stop"]
 
 
-def test_without_a_runner_the_request_projects_as_before() -> None:
+def test_without_a_runner_the_event_is_only_saved() -> None:
     store = InMemoryDeliveryStore()
-    projection = InMemoryPullRequestProjection()
     app = create_app(
-        settings=Settings(github_webhook_secret=SecretStr(SECRET)),
-        delivery_store=store,
-        projector=DeliveryProjector(projection),
+        settings=Settings(github_webhook_secret=SecretStr(SECRET)), delivery_store=store
     )
 
     with TestClient(app) as client:
         post(client, pr_payload(pr_id=5))
 
-    assert 5 in projection.pull_requests
+    assert len(store.deliveries) == 1
     assert store.job_keys == []
 
 
