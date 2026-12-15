@@ -32,8 +32,9 @@ WHERE EXCLUDED.updated_at >= repositories.updated_at
 
 UPSERT_PULL_REQUEST = """
 INSERT INTO pull_requests
-    (id, repository_id, number, title, body, state, created_at, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+    (id, repository_id, number, title, body, state, created_at, updated_at, draft, author_login,
+     merged_at, closed_at, base_ref, head_ref, html_url)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (id) DO UPDATE SET
     repository_id = EXCLUDED.repository_id,
     number = EXCLUDED.number,
@@ -41,7 +42,14 @@ ON CONFLICT (id) DO UPDATE SET
     body = EXCLUDED.body,
     state = EXCLUDED.state,
     created_at = EXCLUDED.created_at,
-    updated_at = EXCLUDED.updated_at
+    updated_at = EXCLUDED.updated_at,
+    draft = EXCLUDED.draft,
+    author_login = EXCLUDED.author_login,
+    merged_at = EXCLUDED.merged_at,
+    closed_at = EXCLUDED.closed_at,
+    base_ref = EXCLUDED.base_ref,
+    head_ref = EXCLUDED.head_ref,
+    html_url = EXCLUDED.html_url
 WHERE EXCLUDED.updated_at >= pull_requests.updated_at
 """
 
@@ -109,4 +117,11 @@ def pull_request_params(snapshot: PullRequestSnapshot) -> tuple:
         snapshot.state,
         snapshot.created_at,
         snapshot.updated_at,
+        snapshot.draft,
+        snapshot.author_login,
+        snapshot.merged_at,
+        snapshot.closed_at,
+        snapshot.base_ref,
+        snapshot.head_ref,
+        snapshot.html_url,
     )

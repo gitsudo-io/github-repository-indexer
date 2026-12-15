@@ -16,6 +16,12 @@ CREATE TABLE pull_requests (
     created_at    timestamptz NOT NULL,
     updated_at    timestamptz NOT NULL,
     draft         boolean NOT NULL DEFAULT false,   -- a draft pull request is not ready for review
+    author_login  text,          -- the login of the author; GitHub can send no user for a deleted account
+    merged_at     timestamptz,   -- NULL if the pull request is not merged
+    closed_at     timestamptz,   -- NULL if the pull request is open
+    base_ref      text,          -- the branch that the pull request merges into
+    head_ref      text,          -- the branch that has the changes
+    html_url      text,          -- the address of the pull request on github.com
     UNIQUE (repository_id, number)
 );
 

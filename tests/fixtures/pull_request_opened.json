@@ -12,6 +12,16 @@
     "merged_at": null,
     "draft": true,
     "merged": false,
+    "html_url": "https://github.com/gitsudo-io/github-repository-indexer/pull/9",
+    "user": {
+      "login": "aisrael"
+    },
+    "base": {
+      "ref": "main"
+    },
+    "head": {
+      "ref": "data-model"
+    },
     "body": "## Summary\nThe first tables of the GitHub data model in Postgres."
   },
   "repository": {

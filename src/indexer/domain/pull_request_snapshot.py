@@ -43,6 +43,13 @@ class PullRequestSnapshot:
     state: str
     created_at: datetime
     updated_at: datetime
+    draft: bool = False
+    author_login: str | None = None
+    merged_at: datetime | None = None
+    closed_at: datetime | None = None
+    base_ref: str | None = None
+    head_ref: str | None = None
+    html_url: str | None = None
     labels: tuple[LabelSnapshot, ...] = ()
 
 
@@ -73,6 +80,13 @@ def parse_pull_request_event(payload: object) -> PullRequestSnapshot:
         state=state,
         created_at=_time(pull_request, "created_at"),
         updated_at=_time(pull_request, "updated_at"),
+        draft=_draft(pull_request),
+        author_login=_author_login(pull_request),
+        merged_at=_time(pull_request, "merged_at", optional=True),
+        closed_at=_time(pull_request, "closed_at", optional=True),
+        base_ref=_field(_object(pull_request, "base"), "ref", str),
+        head_ref=_field(_object(pull_request, "head"), "ref", str),
+        html_url=_field(pull_request, "html_url", str),
         labels=_labels(pull_request),
     )
 
@@ -94,8 +108,10 @@ def _field[T](obj: dict[str, Any], key: str, kind: type[T], *, optional: bool = 
     return value
 
 
-def _time(obj: dict[str, Any], key: str) -> datetime:
-    text = _field(obj, key, str)
+def _time(obj: dict[str, Any], key: str, *, optional: bool = False) -> Any:
+    text = _field(obj, key, str, optional=optional)
+    if text is None:
+        return None
     try:
         value = datetime.fromisoformat(text)
     except ValueError:
@@ -103,6 +119,26 @@ def _time(obj: dict[str, Any], key: str) -> datetime:
     if value.tzinfo is None:
         raise InvalidPullRequestEventError(f"{key} has no time zone: {text!r}")
     return value
+
+
+def _draft(pull_request: dict[str, Any]) -> bool:
+    """`draft` is a boolean. Old payloads and some API answers do not have it."""
+    value = pull_request.get("draft")
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise InvalidPullRequestEventError("pull_request.draft is not a boolean")
+    return value
+
+
+def _author_login(pull_request: dict[str, Any]) -> str | None:
+    """The login of the author. GitHub sends `user: null` for some deleted accounts."""
+    user = pull_request.get("user")
+    if user is None:
+        return None
+    if not isinstance(user, dict):
+        raise InvalidPullRequestEventError("pull_request.user is not an object")
+    return _field(user, "login", str)
 
 
 def _labels(pull_request: dict[str, Any]) -> tuple[LabelSnapshot, ...]:

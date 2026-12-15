@@ -42,6 +42,40 @@ def test_it_reads_the_pull_request_the_repository_and_the_owner(payload: dict[st
     assert snapshot.updated_at == snapshot.created_at
 
 
+def test_it_reads_the_draft_flag_the_author_the_branches_and_the_address(
+    payload: dict[str, Any],
+) -> None:
+    snapshot = parse_pull_request_event(payload)
+
+    assert snapshot.draft is True
+    assert snapshot.author_login == "aisrael"
+    assert (snapshot.base_ref, snapshot.head_ref) == ("main", "data-model")
+    assert snapshot.html_url == "https://github.com/gitsudo-io/github-repository-indexer/pull/9"
+    assert (snapshot.merged_at, snapshot.closed_at) == (None, None)
+
+
+def test_it_reads_the_times_of_a_merged_pull_request(payload: dict[str, Any]) -> None:
+    payload["pull_request"]["merged_at"] = "2026-12-15T08:00:00Z"
+    payload["pull_request"]["closed_at"] = "2026-12-15T08:00:01Z"
+
+    snapshot = parse_pull_request_event(payload)
+
+    assert snapshot.merged_at == datetime(2026, 12, 15, 8, 0, 0, tzinfo=UTC)
+    assert snapshot.closed_at == datetime(2026, 12, 15, 8, 0, 1, tzinfo=UTC)
+
+
+def test_a_missing_draft_flag_means_not_draft(payload: dict[str, Any]) -> None:
+    del payload["pull_request"]["draft"]
+
+    assert parse_pull_request_event(payload).draft is False
+
+
+def test_a_deleted_account_has_no_author(payload: dict[str, Any]) -> None:
+    payload["pull_request"]["user"] = None
+
+    assert parse_pull_request_event(payload).author_login is None
+
+
 def test_a_body_and_a_description_can_be_null(payload: dict[str, Any]) -> None:
     payload["pull_request"]["body"] = None
     payload["repository"]["description"] = None
@@ -136,6 +170,15 @@ def break_payload(payload: dict[str, Any], path: str, value: object) -> dict[str
         ("pull_request.created_at", ...),
         ("pull_request.updated_at", "yesterday"),
         ("pull_request.updated_at", "2026-12-14T14:31:33"),  # no time zone
+        ("pull_request.draft", "yes"),
+        ("pull_request.user", "aisrael"),
+        ("pull_request.user.login", None),
+        ("pull_request.merged_at", "yesterday"),
+        ("pull_request.closed_at", "2026-12-14T14:31:33"),  # no time zone
+        ("pull_request.base", ...),
+        ("pull_request.base.ref", 7),
+        ("pull_request.head.ref", ...),
+        ("pull_request.html_url", ...),
         ("repository.id", ...),
         ("repository.name", 7),
         ("repository.visibility", "secret"),

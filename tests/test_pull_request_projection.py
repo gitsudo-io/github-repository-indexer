@@ -106,6 +106,29 @@ def adapter(database_url: str, run: Runner) -> Generator[PullRequestProjectionPo
 
 
 @needs_postgres
+def test_it_writes_the_draft_flag_the_author_the_branches_and_the_address(
+    adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
+) -> None:
+    run(adapter.apply(snapshot(pr_id=5, number=3, title="Hello", repo_id=10, repo_name="indexer")))
+
+    assert read(
+        database_url,
+        "SELECT draft, author_login, merged_at, closed_at, base_ref, head_ref, html_url"
+        " FROM pull_requests",
+    ) == [
+        (
+            True,
+            "aisrael",
+            None,
+            None,
+            "main",
+            "data-model",
+            "https://github.com/gitsudo-io/github-repository-indexer/pull/9",
+        )
+    ]
+
+
+@needs_postgres
 def test_it_writes_the_owner_the_repository_and_the_pull_request(
     adapter: PullRequestProjectionPostgresAdapter, database_url: str, run: Runner
 ) -> None:
