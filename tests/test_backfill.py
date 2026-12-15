@@ -5,6 +5,7 @@ import asyncio
 import json
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -22,7 +23,7 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryReaderPostgresAdapter,
     DeliveryStorePostgresAdapter,
 )
-from indexer.adapters.outbound.etag_store_postgres_adapter import EtagStorePostgresAdapter
+from indexer.adapters.outbound.etag_store_csv_adapter import EtagStoreCsvAdapter
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.domain.backfill import backfill_delivery
 from indexer.domain.job import job_key
@@ -349,26 +350,32 @@ def test_an_answer_without_an_etag_is_not_remembered() -> None:
     assert store.pages == {}
 
 
-@needs_postgres
-def test_the_postgres_store_keeps_and_replaces_a_page() -> None:
-    async def run(url: str) -> list[CachedPage | None]:
-        pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
-        async with pool:
-            await pool.open()
-            store = EtagStorePostgresAdapter(pool)
-            before = await store.get(PAGE_1)
-            await store.put(PAGE_1, CachedPage(etag='"a"', next_url=PAGE_2))
-            first = await store.get(PAGE_1)
-            await store.put(PAGE_1, CachedPage(etag='"z"', next_url=None))
-            return [before, first, await store.get(PAGE_1)]
+def test_the_csv_store_keeps_a_page_and_reads_it_again_in_a_new_process(tmp_path: Path) -> None:
+    path = tmp_path / "tmp" / "etags.csv"  # the folder does not exist yet
 
-    with fresh_database() as url:
-        apply_migrations(url)
-        before, first, second = asyncio.run(run(url))
+    async def write() -> None:
+        store = EtagStoreCsvAdapter(path)
+        assert await store.get(PAGE_1) is None
+        await store.put(PAGE_1, CachedPage(etag='"a"', next_url=PAGE_2))
+        await store.put(PAGE_2, CachedPage(etag='"b, with comma"', next_url=None))
+        await store.put(PAGE_1, CachedPage(etag='"z"', next_url=PAGE_2))  # replaces
 
-    assert before is None
-    assert first == CachedPage(etag='"a"', next_url=PAGE_2)
-    assert second == CachedPage(etag='"z"', next_url=None)
+    asyncio.run(write())
+    again = EtagStoreCsvAdapter(path)
+
+    assert asyncio.run(again.get(PAGE_1)) == CachedPage(etag='"z"', next_url=PAGE_2)
+    assert asyncio.run(again.get(PAGE_2)) == CachedPage(etag='"b, with comma"', next_url=None)
+    assert not path.with_name("etags.csv.tmp").exists()
+
+
+def test_the_csv_store_ignores_rows_that_are_not_valid(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    path.write_text(f'url,etag,next_url\n{PAGE_1},,\n,"a",\n{PAGE_2},"b",\n')
+
+    store = EtagStoreCsvAdapter(path)
+
+    assert asyncio.run(store.get(PAGE_1)) is None
+    assert asyncio.run(store.get(PAGE_2)) == CachedPage(etag="b", next_url=None)
 
 
 # ---- the repository argument of the script ----

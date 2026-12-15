@@ -18,12 +18,13 @@ You can run the script again at any time. A pull request that did not change has
 delivery ID, so its event is saved once. It gets one more job, and the job does not embed it
 again because its text has the same hash.
 
-The script remembers the ETag of each page that GitHub gave (table `github_etags`). On the next
-run it asks GitHub "has this page changed?", and GitHub answers `304 Not Modified` for a page
-that did not change. The script then skips the page, and the request does not count against the
-rate limit. A page is remembered only after all its pull requests were saved. `--no-cache`
-reads every page again and does not use or change the remembered ETags. Use it if you deleted
-rows of `webhook_events` and want the pull requests back.
+The script remembers the ETag of each page that GitHub gave, in the file `tmp/github-etags.csv`
+(git ignores `tmp/`). On the next run it asks GitHub "has this page changed?", and GitHub answers
+`304 Not Modified` for a page that did not change. The script then skips the page, and the
+request does not count against the rate limit. A page is remembered only after all its pull
+requests were saved. `--no-cache` reads every page again and does not use or change the file.
+Use it, or delete the file, if you deleted rows of `webhook_events` and want the pull requests
+back.
 
 `--since` is a date or a time with a time zone (for example `2026-01-01` or
 `2026-01-01T12:00:00+00:00`). A date has the time zone UTC. The script reads only the pull
@@ -41,6 +42,7 @@ import asyncio
 import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import psycopg
 from psycopg_pool import AsyncConnectionPool
@@ -48,10 +50,12 @@ from psycopg_pool import AsyncConnectionPool
 from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryStorePostgresAdapter,
 )
-from indexer.adapters.outbound.etag_store_postgres_adapter import EtagStorePostgresAdapter
+from indexer.adapters.outbound.etag_store_csv_adapter import EtagStoreCsvAdapter
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_pull_requests import BackfillPullRequests, BackfillResult
+
+ETAG_FILE = Path(__file__).resolve().parent.parent / "tmp" / "github-etags.csv"
 
 
 async def backfill(
@@ -67,7 +71,7 @@ async def backfill(
     pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
     async with pool:
         await pool.open()
-        etags = EtagStorePostgresAdapter(pool) if use_cache else None
+        etags = EtagStoreCsvAdapter(ETAG_FILE) if use_cache else None
         github = GitHubClientHttpxAdapter(token, etags=etags)
         try:
             use_case = BackfillPullRequests(github, DeliveryStorePostgresAdapter(pool))
