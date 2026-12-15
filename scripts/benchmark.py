@@ -30,6 +30,7 @@ valid.
 
 import argparse
 import asyncio
+import collections
 import os
 import random
 import statistics
@@ -65,8 +66,8 @@ def make_queries(words: list[str], count: int, words_per_query: int, seed: int) 
 
 async def request(
     client: httpx2.AsyncClient, query: str, mode: str, rerank: bool, limit: int
-) -> tuple[float, bool]:
-    """Send one search. Return the time in milliseconds, and whether it worked."""
+) -> tuple[float, str | None]:
+    """Send one search. Return the time in milliseconds, and the error (None if it worked)."""
     body: dict[str, str | bool | int] = {
         "query": query,
         "mode": mode,
@@ -74,12 +75,14 @@ async def request(
         "limit": limit,
     }
     started = time.perf_counter()
+    error: str | None = None
     try:
         response = await client.post("/search", json=body)
-        ok = response.status_code == 200
-    except httpx2.HTTPError:
-        ok = False
-    return (time.perf_counter() - started) * 1000, ok
+        if response.status_code != 200:
+            error = f"HTTP {response.status_code}: {response.text[:200]}"
+    except httpx2.HTTPError as exception:
+        error = f"{type(exception).__name__}: {exception}"
+    return (time.perf_counter() - started) * 1000, error
 
 
 async def run_configuration(
@@ -92,29 +95,32 @@ async def run_configuration(
     duration: float,
     concurrency: int,
     limit: int,
-) -> tuple[list[float], int, float]:
+) -> tuple[list[float], collections.Counter[str], float]:
     """Warm up, then measure. Return the latencies of the good requests, the errors and the seconds.
+
+    The errors are a count of each kind of error (the HTTP status and the start of the answer, or
+    the exception).
 
     The warm-up sends the same kind of requests as the measurement, and keeps nothing.
     """
     next_query = 0
 
-    async def send_for(seconds: float) -> tuple[list[float], int, float]:
+    async def send_for(seconds: float) -> tuple[list[float], collections.Counter[str], float]:
         nonlocal next_query
         latencies: list[float] = []
-        errors = 0
+        errors: collections.Counter[str] = collections.Counter()
         deadline = time.perf_counter() + seconds
 
         async def worker() -> None:
-            nonlocal errors, next_query
+            nonlocal next_query
             while time.perf_counter() < deadline:
                 query = queries[next_query % len(queries)]
                 next_query += 1
-                milliseconds, ok = await request(client, query, mode, rerank, limit)
-                if ok:
+                milliseconds, error = await request(client, query, mode, rerank, limit)
+                if error is None:
                     latencies.append(milliseconds)
                 else:
-                    errors += 1
+                    errors[f"{query!r}: {error}"] += 1
 
         started = time.perf_counter()
         await asyncio.gather(*(worker() for _ in range(concurrency)))
@@ -125,11 +131,11 @@ async def run_configuration(
     return await send_for(duration)
 
 
-def row(name: str, latencies: list[float], errors: int, seconds: float) -> str:
+def row(name: str, latencies: list[float], error_count: int, seconds: float) -> str:
     if not latencies:
-        return f"| {name} | 0 | {errors} | 0.0 | - | - | - | - | - |"
+        return f"| {name} | 0 | {error_count} | 0.0 | - | - | - | - | - |"
     return (
-        f"| {name} | {len(latencies)} | {errors} | {len(latencies) / seconds:.1f} "
+        f"| {name} | {len(latencies)} | {error_count} | {len(latencies) / seconds:.1f} "
         f"| {statistics.fmean(latencies):.0f} | {percentile(latencies, 0.5):.0f} "
         f"| {percentile(latencies, 0.95):.0f} | {percentile(latencies, 0.99):.0f} "
         f"| {max(latencies):.0f} |"
@@ -164,6 +170,7 @@ async def benchmark(args: Arguments) -> int:
     rerank_values = RERANK_SETTINGS[args.rerank]
 
     lines = list(HEADER)
+    error_lines: list[str] = []
     async with httpx2.AsyncClient(base_url=args.url, timeout=300.0) as client:
         try:
             await client.get("/healthz")
@@ -184,7 +191,8 @@ async def benchmark(args: Arguments) -> int:
                     concurrency=args.concurrency,
                     limit=args.limit,
                 )
-                lines.append(row(name, latencies, errors, seconds))
+                lines.append(row(name, latencies, errors.total(), seconds))
+                error_lines += [f"- {name}: {count} x {text}" for text, count in errors.items()]
     print("\n".join(lines))
     settings_text = ", ".join(
         [
@@ -196,6 +204,9 @@ async def benchmark(args: Arguments) -> int:
         ]
     )
     print(f"\n{settings_text}.")
+    if error_lines:
+        print("\nErrors (the query, then the HTTP status and the start of the answer):")
+        print("\n".join(error_lines))
     return 0
 
 

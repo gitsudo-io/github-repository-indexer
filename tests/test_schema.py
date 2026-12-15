@@ -91,6 +91,7 @@ def test_pull_requests_has_the_expected_columns(conn: psycopg.Connection) -> Non
         "state": ("text", "NO"),
         "created_at": ("timestamp with time zone", "NO"),
         "updated_at": ("timestamp with time zone", "NO"),
+        "draft": ("boolean", "NO"),
         "tsv": ("tsvector", "YES"),
     }
 
