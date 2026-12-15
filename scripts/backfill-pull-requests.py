@@ -50,7 +50,6 @@ from psycopg_pool import AsyncConnectionPool
 from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryStorePostgresAdapter,
 )
-from indexer.adapters.outbound.etag_store_csv_adapter import EtagStoreCsvAdapter
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_pull_requests import BackfillPullRequests, BackfillResult
@@ -71,8 +70,7 @@ async def backfill(
     pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
     async with pool:
         await pool.open()
-        etags = EtagStoreCsvAdapter(ETAG_FILE) if use_cache else None
-        github = GitHubClientHttpxAdapter(token, etags=etags)
+        github = GitHubClientHttpxAdapter(token, etag_file=ETAG_FILE if use_cache else None)
         try:
             use_case = BackfillPullRequests(github, DeliveryStorePostgresAdapter(pool))
             result = await use_case.run(owner, repository, since=since)

@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import csv
 import json
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime
@@ -12,7 +13,6 @@ import pytest
 from fakes import (
     FakeGitHubClient,
     InMemoryDeliveryStore,
-    InMemoryEtagStore,
     InMemoryPullRequestProjection,
 )
 from payloads import rest_pull_request
@@ -23,12 +23,10 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryReaderPostgresAdapter,
     DeliveryStorePostgresAdapter,
 )
-from indexer.adapters.outbound.etag_store_csv_adapter import EtagStoreCsvAdapter
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.domain.backfill import backfill_delivery
 from indexer.domain.job import job_key
 from indexer.domain.pull_request_snapshot import InvalidPullRequestEventError
-from indexer.ports.etag_store import CachedPage
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_pull_requests import BackfillPullRequests
 from indexer.services.delivery_projector import DeliveryProjector, Outcome
@@ -248,12 +246,12 @@ PAGE_2 = "https://api.github.test/repos/o/r/pulls?page=2"
 
 
 def etag_client(
-    handler: Callable[[httpx2.Request], httpx2.Response], store: InMemoryEtagStore | None
+    handler: Callable[[httpx2.Request], httpx2.Response], etag_file: Path | None
 ) -> GitHubClientHttpxAdapter:
     http = httpx2.AsyncClient(
         base_url="https://api.github.test", transport=httpx2.MockTransport(handler)
     )
-    return GitHubClientHttpxAdapter(client=http, etags=store)
+    return GitHubClientHttpxAdapter(client=http, etag_file=etag_file)
 
 
 def two_pages(
@@ -274,43 +272,52 @@ def two_pages(
     return httpx2.Response(200, json=items, headers={"Link": link, "ETag": '"a"'})
 
 
-def test_the_client_keeps_the_etag_of_each_page_with_its_next_link() -> None:
-    store = InMemoryEtagStore()
-
-    assert collect(etag_client(two_pages, store)) == [1, 2, 3]
-
-    assert store.pages == {
-        PAGE_1: CachedPage(etag='"a"', next_url=PAGE_2),
-        PAGE_2: CachedPage(etag='"b"', next_url=None),
-    }
+def rows(path: Path) -> list[list[str]]:
+    with path.open(newline="", encoding="utf-8") as file:
+        return list(csv.reader(file))
 
 
-def test_a_page_that_did_not_change_is_skipped_and_the_next_page_is_still_read() -> None:
-    store = InMemoryEtagStore()
-    collect(etag_client(two_pages, store))
+def test_the_client_keeps_the_etag_of_each_page_with_its_next_link(tmp_path: Path) -> None:
+    path = tmp_path / "tmp" / "etags.csv"  # the folder does not exist yet
+
+    assert collect(etag_client(two_pages, path)) == [1, 2, 3]
+
+    assert rows(path) == [
+        ["url", "etag", "next_url"],
+        [PAGE_1, '"a"', PAGE_2],
+        [PAGE_2, '"b"', ""],
+    ]
+    assert not path.with_name("etags.csv.tmp").exists()
+
+
+def test_a_page_that_did_not_change_is_skipped_and_the_next_page_is_still_read(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "etags.csv"
+    collect(etag_client(two_pages, path))
     seen: list[httpx2.Request] = []
-    client = etag_client(lambda request: two_pages(request, changed=True, seen=seen), store)
+    client = etag_client(lambda request: two_pages(request, changed=True, seen=seen), path)
 
     assert collect(client) == [3]  # page 1 gave 304, so only page 2 gave items
 
     assert [r.headers.get("if-none-match") for r in seen] == ['"a"', '"b"']
     assert client.pages_not_modified == 1
-    assert store.pages[PAGE_2].etag == '"c"'
+    assert rows(path)[2] == [PAGE_2, '"c"', ""]
 
 
-def test_when_no_page_changed_no_item_comes_back() -> None:
-    store = InMemoryEtagStore()
-    collect(etag_client(two_pages, store))
-    client = etag_client(two_pages, store)
+def test_when_no_page_changed_no_item_comes_back(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    collect(etag_client(two_pages, path))
+    client = etag_client(two_pages, path)
 
     assert collect(client) == []
 
     assert client.pages_not_modified == 2
 
 
-def test_a_page_is_not_remembered_until_the_caller_took_all_its_items() -> None:
-    store = InMemoryEtagStore()
-    client = etag_client(two_pages, store)
+def test_a_page_is_not_remembered_until_the_caller_took_all_its_items(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    client = etag_client(two_pages, path)
 
     async def take_one() -> None:
         async for _ in client.list_pull_requests("o", "r"):
@@ -318,23 +325,23 @@ def test_a_page_is_not_remembered_until_the_caller_took_all_its_items() -> None:
 
     asyncio.run(take_one())
 
-    assert store.pages == {}
-    assert collect(etag_client(two_pages, store)) == [1, 2, 3]  # nothing was hidden
+    assert not path.exists()
+    assert collect(etag_client(two_pages, path)) == [1, 2, 3]  # nothing was hidden
 
 
-def test_a_page_that_stops_at_since_is_not_remembered() -> None:
-    store = InMemoryEtagStore()
+def test_a_page_that_stops_at_since_is_not_remembered(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
     items = [rest_pull_request(pr_id=1, updated_at="2026-12-01T12:00:00Z")]
     client = etag_client(
-        lambda request: httpx2.Response(200, json=items, headers={"ETag": '"a"'}), store
+        lambda request: httpx2.Response(200, json=items, headers={"ETag": '"a"'}), path
     )
 
     assert collect(client, since=datetime(2026, 12, 5, tzinfo=UTC)) == []
 
-    assert store.pages == {}
+    assert not path.exists()
 
 
-def test_the_client_sends_no_if_none_match_without_a_store() -> None:
+def test_the_client_sends_no_if_none_match_without_a_file() -> None:
     seen: list[httpx2.Request] = []
 
     collect(etag_client(lambda request: two_pages(request, seen=seen), None))
@@ -342,40 +349,23 @@ def test_the_client_sends_no_if_none_match_without_a_store() -> None:
     assert all("if-none-match" not in r.headers for r in seen)
 
 
-def test_an_answer_without_an_etag_is_not_remembered() -> None:
-    store = InMemoryEtagStore()
-
-    collect(etag_client(lambda request: httpx2.Response(200, json=[]), store))
-
-    assert store.pages == {}
-
-
-def test_the_csv_store_keeps_a_page_and_reads_it_again_in_a_new_process(tmp_path: Path) -> None:
-    path = tmp_path / "tmp" / "etags.csv"  # the folder does not exist yet
-
-    async def write() -> None:
-        store = EtagStoreCsvAdapter(path)
-        assert await store.get(PAGE_1) is None
-        await store.put(PAGE_1, CachedPage(etag='"a"', next_url=PAGE_2))
-        await store.put(PAGE_2, CachedPage(etag='"b, with comma"', next_url=None))
-        await store.put(PAGE_1, CachedPage(etag='"z"', next_url=PAGE_2))  # replaces
-
-    asyncio.run(write())
-    again = EtagStoreCsvAdapter(path)
-
-    assert asyncio.run(again.get(PAGE_1)) == CachedPage(etag='"z"', next_url=PAGE_2)
-    assert asyncio.run(again.get(PAGE_2)) == CachedPage(etag='"b, with comma"', next_url=None)
-    assert not path.with_name("etags.csv.tmp").exists()
-
-
-def test_the_csv_store_ignores_rows_that_are_not_valid(tmp_path: Path) -> None:
+def test_an_answer_without_an_etag_is_not_remembered(tmp_path: Path) -> None:
     path = tmp_path / "etags.csv"
-    path.write_text(f'url,etag,next_url\n{PAGE_1},,\n,"a",\n{PAGE_2},"b",\n')
 
-    store = EtagStoreCsvAdapter(path)
+    collect(etag_client(lambda request: httpx2.Response(200, json=[]), path))
 
-    assert asyncio.run(store.get(PAGE_1)) is None
-    assert asyncio.run(store.get(PAGE_2)) == CachedPage(etag="b", next_url=None)
+    assert not path.exists()
+
+
+def test_the_client_ignores_rows_of_the_file_that_are_not_valid(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    path.write_text(f'url,etag,next_url\n{PAGE_1},,\n,"a",\n{PAGE_2},b,\n')
+    seen: list[httpx2.Request] = []
+
+    collect(etag_client(lambda request: two_pages(request, seen=seen), path))
+
+    # page 1 has no usable row, so it is read without a tag
+    assert seen[0].headers.get("if-none-match") is None
 
 
 # ---- the repository argument of the script ----
