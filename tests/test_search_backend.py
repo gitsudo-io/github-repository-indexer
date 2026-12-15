@@ -1,0 +1,282 @@
+"""The contract of `SearchBackend`: the same tests run on the fake and on Postgres."""
+
+import asyncio
+from collections.abc import Callable, Generator, Sequence
+from typing import Any
+
+import pytest
+from fakes import HashEmbedder, InMemorySearchBackend, SearchDocument
+from postgres_support import apply_migrations, fresh_database, needs_postgres
+from psycopg_pool import AsyncConnectionPool
+
+from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import vector_literal
+from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
+from indexer.domain.search import SearchFilters, SearchHit, SearchMode
+from indexer.ports.search_backend import SearchBackend
+
+EMBEDDER = HashEmbedder(1024)
+
+
+def doc(
+    id_: int,
+    title: str,
+    body: str | None = None,
+    *,
+    state: str = "open",
+    repository: str = "gitsudo-io/indexer",
+    labels: tuple[str, ...] = (),
+    embedded: bool = True,
+) -> SearchDocument:
+    vector = None
+    if embedded:
+        vector = asyncio.run(EMBEDDER.embed_documents([f"{title}\n\n{body}" if body else title]))[0]
+    return SearchDocument(id_, id_, title, body, state, repository, labels, vector)
+
+
+class Harness:
+    """A backend that the tests fill with documents. A subclass knows how to fill its backend."""
+
+    backend: SearchBackend
+
+    def load(self, documents: Sequence[SearchDocument]) -> None:
+        raise NotImplementedError
+
+    def search(
+        self,
+        query: str,
+        *,
+        mode: SearchMode = SearchMode.HYBRID,
+        filters: SearchFilters = SearchFilters(),  # noqa: B008
+        limit: int = 10,
+    ) -> list[SearchHit]:
+        [vector] = asyncio.run(EMBEDDER.embed_queries([query]))
+        return asyncio.run(self._search(query, vector, mode, filters, limit))
+
+    async def _search(
+        self,
+        query: str,
+        vector: Sequence[float],
+        mode: SearchMode,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[SearchHit]:
+        return await self.backend.search(query, vector, mode=mode, filters=filters, limit=limit)
+
+
+class MemoryHarness(Harness):
+    def __init__(self) -> None:
+        self.backend = InMemorySearchBackend()
+
+    def load(self, documents: Sequence[SearchDocument]) -> None:
+        self.backend.documents = list(documents)  # ty: ignore[missing-attribute]
+
+
+class PostgresHarness(Harness):
+    """An async pool belongs to the event loop that opened it, so each call makes its own."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def load(self, documents: Sequence[SearchDocument]) -> None:
+        asyncio.run(self._load(documents))
+
+    async def _search(
+        self,
+        query: str,
+        vector: Sequence[float],
+        mode: SearchMode,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[SearchHit]:
+        async with AsyncConnectionPool(self.url, open=False) as pool:
+            await pool.open()
+            backend = SearchBackendPostgresAdapter(pool)
+            return await backend.search(query, vector, mode=mode, filters=filters, limit=limit)
+
+    async def _load(self, documents: Sequence[SearchDocument]) -> None:
+        async with AsyncConnectionPool(self.url, open=False) as pool:
+            await pool.open()
+            async with pool.connection() as connection:
+                await self._insert(connection, documents)
+
+    async def _insert(self, connection: Any, documents: Sequence[SearchDocument]) -> None:
+        owners = {d.repository.split("/")[0] for d in documents}
+        repositories = {d.repository for d in documents}
+        labels = {name for d in documents for name in d.labels}
+        owner_ids = {name: i for i, name in enumerate(sorted(owners), start=1)}
+        repository_ids = {name: 10 + i for i, name in enumerate(sorted(repositories))}
+        label_ids = {name: 100 + i for i, name in enumerate(sorted(labels))}
+        for name, id_ in owner_ids.items():
+            await connection.execute(
+                "INSERT INTO repository_owners VALUES (%s, %s, 'Organization', now())",
+                (id_, name),
+            )
+        for name, id_ in repository_ids.items():
+            owner, short = name.split("/")
+            await connection.execute(
+                "INSERT INTO repositories VALUES (%s, %s, %s, NULL, 'public', now())",
+                (id_, owner_ids[owner], short),
+            )
+        for name, id_ in label_ids.items():
+            # One label ID is made for each name. The labels of two repositories share it.
+            repository = next(d.repository for d in documents if name in d.labels)
+            await connection.execute(
+                "INSERT INTO labels VALUES (%s, %s, %s, 'ffffff', NULL, now())",
+                (id_, repository_ids[repository], name),
+            )
+        for d in documents:
+            await connection.execute(
+                "INSERT INTO pull_requests VALUES (%s, %s, %s, %s, %s, %s, now(), now())",
+                (
+                    d.pull_request_id,
+                    repository_ids[d.repository],
+                    d.number,
+                    d.title,
+                    d.body,
+                    d.state,
+                ),
+            )
+            for name in d.labels:
+                await connection.execute(
+                    "INSERT INTO pull_request_labels VALUES (%s, %s)",
+                    (d.pull_request_id, label_ids[name]),
+                )
+            if d.vector is not None:
+                await connection.execute(
+                    "INSERT INTO pull_request_search (pull_request_id, content_hash, embedding)"
+                    " VALUES (%s, 'x', %s::vector)",
+                    (d.pull_request_id, vector_literal(d.vector)),
+                )
+
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=needs_postgres)])
+def harness(request: pytest.FixtureRequest) -> Generator[Harness]:
+    if request.param == "memory":
+        yield MemoryHarness()
+        return
+    with fresh_database() as url:
+        apply_migrations(url)
+        yield PostgresHarness(url)
+
+
+def ids(hits: list[SearchHit]) -> list[int]:
+    return [hit.pull_request_id for hit in hits]
+
+
+def test_lexical_search_finds_the_pull_requests_that_have_the_word(harness: Harness) -> None:
+    harness.load([doc(1, "Add a webhook", "Saves it"), doc(2, "Fix the cache", "Clears it")])
+
+    assert ids(harness.search("webhook", mode=SearchMode.LEXICAL)) == [1]
+    assert harness.search("nothing", mode=SearchMode.LEXICAL) == []
+
+
+def test_a_word_in_the_title_ranks_above_the_same_word_in_the_body(harness: Harness) -> None:
+    harness.load([doc(1, "Tidy the code", "The cache is cleared"), doc(2, "Clear the cache")])
+
+    assert ids(harness.search("cache", mode=SearchMode.LEXICAL)) == [2, 1]
+
+
+def test_a_query_of_stop_words_finds_nothing_lexically(harness: Harness) -> None:
+    harness.load([doc(1, "Add a webhook")])
+
+    assert harness.search("the", mode=SearchMode.LEXICAL) == []
+
+
+def test_dense_search_ranks_the_closest_text_first(harness: Harness) -> None:
+    harness.load(
+        [
+            doc(1, "Add retry logic to the webhook handler"),
+            doc(2, "Update the build image"),
+            doc(3, "Retry the webhook handler"),
+        ]
+    )
+
+    hits = harness.search("retry the webhook handler", mode=SearchMode.DENSE)
+
+    assert ids(hits)[0] == 3
+    assert len(hits) == 3
+    assert hits[0].score >= hits[1].score >= hits[2].score
+
+
+def test_a_pull_request_without_an_embedding_is_found_only_by_words(harness: Harness) -> None:
+    harness.load([doc(1, "Add a webhook", embedded=False), doc(2, "Fix the cache")])
+
+    assert ids(harness.search("webhook", mode=SearchMode.LEXICAL)) == [1]
+    assert 1 not in ids(harness.search("webhook", mode=SearchMode.DENSE))
+    assert 1 in ids(harness.search("webhook", mode=SearchMode.HYBRID))
+
+
+def test_hybrid_search_puts_a_pull_request_that_both_parts_find_first(harness: Harness) -> None:
+    harness.load(
+        [
+            doc(1, "Cache the webhook secret"),
+            doc(2, "Add a webhook", "Saves it"),
+            doc(3, "Update the build image"),
+        ]
+    )
+
+    hits = harness.search("cache the webhook secret")
+
+    assert ids(hits)[0] == 1
+    assert len(set(ids(hits))) == len(hits)  # each pull request is there once
+
+
+def test_a_hit_has_its_data_and_a_link(harness: Harness) -> None:
+    harness.load([doc(7, "Add a webhook", "It saves each delivery", state="closed")])
+
+    [hit] = harness.search("webhook", mode=SearchMode.LEXICAL)
+
+    assert (hit.pull_request_id, hit.number, hit.title, hit.state) == (
+        7,
+        7,
+        "Add a webhook",
+        "closed",
+    )
+    assert hit.repository == "gitsudo-io/indexer"
+    assert hit.url == "https://github.com/gitsudo-io/indexer/pull/7"
+    assert hit.score > 0
+    assert "saves" in hit.snippet.lower()
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+def test_the_filters_apply_in_every_mode(harness: Harness, mode: SearchMode) -> None:
+    harness.load(
+        [
+            doc(1, "Fix the webhook", state="open", labels=("bug",)),
+            doc(2, "Fix the webhook again", state="closed", labels=("bug", "docs")),
+            doc(3, "Fix the webhook", repository="gitsudo-io/other", labels=("bug",)),
+        ]
+    )
+
+    def found(**filters: Any) -> list[int]:
+        return sorted(
+            ids(harness.search("fix the webhook", mode=mode, filters=SearchFilters(**filters)))
+        )
+
+    assert found() == [1, 2, 3]
+    assert found(state="closed") == [2]
+    assert found(repository="gitsudo-io/other") == [3]
+    assert found(labels=("bug",)) == [1, 2, 3]
+    assert found(labels=("bug", "docs")) == [2]  # all the labels
+    assert found(labels=("missing",)) == []
+    assert found(state="open", repository="gitsudo-io/indexer") == [1]
+
+
+def test_the_limit_cuts_the_results(harness: Harness) -> None:
+    harness.load([doc(i, f"Fix the webhook {i}") for i in range(1, 6)])
+
+    assert len(harness.search("fix webhook", limit=3)) == 3
+
+
+def test_an_empty_database_finds_nothing(harness: Harness) -> None:
+    harness.load([])
+
+    assert harness.search("anything") == []
+
+
+def test_dense_and_hybrid_need_the_vector() -> None:
+    backend: Callable[..., Any] = InMemorySearchBackend().search
+
+    for mode in (SearchMode.DENSE, SearchMode.HYBRID):
+        with pytest.raises(ValueError, match="vector"):
+            asyncio.run(backend("x", None, mode=mode, filters=SearchFilters(), limit=1))

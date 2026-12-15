@@ -13,6 +13,7 @@ from indexer.domain.delivery import Delivery
 from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
+from indexer.domain.search import SearchFilters, SearchHit, SearchMode
 from indexer.ports.job_handler import JobHandler
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
@@ -290,3 +291,93 @@ class FakeGitHubClient:
             if since is not None and datetime.fromisoformat(item["updated_at"]) < since:
                 return
             yield item
+
+
+@dataclass
+class SearchDocument:
+    """A pull request in `InMemorySearchBackend`, with the data that the filters use."""
+
+    pull_request_id: int
+    number: int
+    title: str
+    body: str | None
+    state: str
+    repository: str
+    labels: tuple[str, ...] = ()
+    vector: list[float] | None = None
+
+
+class InMemorySearchBackend:
+    """A `SearchBackend` over a list of documents, with no database.
+
+    It follows the rules of the Postgres adapter, with simpler maths. The lexical score counts
+    the words of the query: a word in the title counts more than a word in the body. There is
+    no stemming. The dense score is the dot product of the vectors. The hybrid score is RRF.
+    """
+
+    def __init__(self, documents: Sequence[SearchDocument] = ()) -> None:
+        self.documents = list(documents)
+
+    async def search(
+        self,
+        query: str,
+        vector: Sequence[float] | None,
+        *,
+        mode: SearchMode,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[SearchHit]:
+        if mode is not SearchMode.LEXICAL and vector is None:
+            raise ValueError(f"The {mode} mode needs the vector of the query")
+        candidates = [d for d in self.documents if self._matches(d, filters)]
+        lexical = self._rank({d.pull_request_id: self._lexical(d, query) for d in candidates})
+        dense = self._rank(
+            {
+                d.pull_request_id: sum(a * b for a, b in zip(d.vector, vector or (), strict=True))
+                for d in candidates
+                if d.vector is not None and vector is not None
+            }
+        )
+        if mode is SearchMode.LEXICAL:
+            scores = {id_: score for id_, (score, _) in lexical.items()}
+        elif mode is SearchMode.DENSE:
+            scores = {id_: score for id_, (score, _) in dense.items()}
+        else:
+            scores = {}
+            for part in (lexical, dense):
+                for id_, (_, rank) in part.items():
+                    scores[id_] = scores.get(id_, 0.0) + 1.0 / (60 + rank)
+        by_id = {d.pull_request_id: d for d in candidates}
+        ordered = sorted(scores, key=lambda id_: (-scores[id_], id_))[:limit]
+        return [
+            SearchHit(
+                pull_request_id=id_,
+                number=by_id[id_].number,
+                title=by_id[id_].title,
+                state=by_id[id_].state,
+                repository=by_id[id_].repository,
+                score=scores[id_],
+                snippet=(by_id[id_].body or by_id[id_].title)[:200],
+            )
+            for id_ in ordered
+        ]
+
+    @staticmethod
+    def _matches(document: SearchDocument, filters: SearchFilters) -> bool:
+        return (
+            (filters.repository is None or document.repository == filters.repository)
+            and (filters.state is None or document.state == filters.state)
+            and set(filters.labels) <= set(document.labels)
+        )
+
+    @staticmethod
+    def _lexical(document: SearchDocument, query: str) -> float:
+        title = document.title.lower().split()
+        body = (document.body or "").lower().split()
+        return sum(2.0 * (word in title) + 1.0 * (word in body) for word in query.lower().split())
+
+    @staticmethod
+    def _rank(scores: dict[int, float]) -> dict[int, tuple[float, int]]:
+        """Keep the positive scores, and give each one its rank (1 is the best)."""
+        positive = sorted(((s, i) for i, s in scores.items() if s > 0), key=lambda x: (-x[0], x[1]))
+        return {id_: (score, rank) for rank, (score, id_) in enumerate(positive, start=1)}

@@ -211,6 +211,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
+| `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
@@ -497,6 +498,8 @@ curl -i localhost:8080/readyz   # 200 {"status":"ready","checks":{"postgres":tru
 
 When Postgres is stopped, `/readyz` returns 503 and `"postgres": false`. The application still starts and `/healthz` stays green. After Postgres comes back, the pool reconnects with a back-off, so `/readyz` can stay red for up to about 15 seconds.
 
+If you do not use `docker-compose.yml`, your Postgres needs the `vector` extension (pgvector). At start-up, the application checks three things, and it stops with an error that says which one failed: the extension is **available** (Postgres has its files; stock Postgres does not), it is **installed** in the database (migration `0005` creates it, so run `uv run scripts/migrate-db.py` first), and it is **usable** (a query with the `vector` type and the cosine operator works). If Postgres is not reachable at start-up, the application only logs a warning and starts. The check is `require_vector_extension` in `src/indexer/app.py`, and its tests are in `tests/test_vector_extension.py`.
+
 The tests with the `postgres` marker in `tests/test_postgres.py` use this Postgres. They are skipped when it is not running. To use another database, set `INDEXER_TEST_DATABASE_URL`.
 
 ## 9. Database migrations
@@ -671,3 +674,20 @@ The script saves each pull request as a synthetic `pull_request` event (the acti
 - You can run the script again. A pull request that did not change keeps its delivery ID, so its event is saved once. It gets one more job, and the job does not embed it again because the hash of its text is the same.
 - `--since` stops the reading at the first pull request that was updated before the date.
 - The tests are in `tests/test_backfill.py`. They use `httpx2.MockTransport`, so they do not call GitHub.
+
+### 10.6 Search the pull requests
+
+With `INDEXER_DATABASE_URL` set, the service has `/search`. It needs `uv sync --extra embedding` for the modes that use the model. The first search that needs the model loads it (about 5 seconds), and the next ones take about 100 ms.
+
+```sh
+curl -s 'http://127.0.0.1:8080/search?query=retry+logic+for+webhooks&limit=5'
+curl -s 'http://127.0.0.1:8080/search?query=cache&mode=lexical&state=open&label=bug&label=docs'
+curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json' \
+  -d '{"query": "retry logic", "repository": "gitsudo-io/github-repository-indexer", "limit": 5}'
+```
+
+- `mode`: `hybrid` (the default), `lexical` (words only, no model) or `dense` (meaning only). Hybrid takes the best 50 results of each part and fuses them with reciprocal rank fusion (RRF, constant 60). The scores of two modes are not comparable.
+- Filters: `repository` (`owner/name`), `state` (`open` or `closed`), and `label` (`labels` in the JSON body). A pull request must have all the labels. `limit` is 1 to 50 (the default is 10).
+- Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score` and `snippet`.
+- The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. A pull request that has no embedding yet is found only by its words.
+- The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
