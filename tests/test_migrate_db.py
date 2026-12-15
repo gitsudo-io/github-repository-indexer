@@ -84,7 +84,7 @@ def test_an_edited_file_gives_a_warning_that_names_the_file_and_the_difference(
 
     out = capsys.readouterr().out
     assert "warning: 0001-create-a.sql was changed after it was applied" in out
-    assert "sha1 recorded" in out
+    assert "sha256 recorded" in out
     assert "size recorded" in out
     assert "will not be applied again" in out
     assert "warnings 1" in out
@@ -103,7 +103,7 @@ def test_a_changed_mtime_alone_gives_a_warning(
 
     out = capsys.readouterr().out
     assert "0001-create-a.sql was changed after it was applied: mtime recorded" in out
-    assert "sha1 recorded" not in out
+    assert "sha256 recorded" not in out
 
 
 def test_a_new_file_that_sorts_before_the_last_applied_file_gives_a_warning(
@@ -144,14 +144,14 @@ def test_a_migrations_table_with_the_wrong_columns_stops_the_run(
     database_url: str, migrations: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with psycopg.connect(database_url, autocommit=True) as conn:
-        conn.execute("CREATE TABLE migrations (filename text, sha1 text)")
+        conn.execute("CREATE TABLE migrations (filename text, sha256 text)")
 
     assert run(migrations) == 1
 
     err = capsys.readouterr().err
     assert "does not have the expected columns" in err
     assert "column file_mtime is missing" in err
-    assert "column sha1 is ('text', None), expected ('character', 40)" in err
+    assert "column sha256 is ('text', None), expected ('character', 64)" in err
     assert not table_exists(database_url, "a")
 
 

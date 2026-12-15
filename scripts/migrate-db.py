@@ -33,7 +33,7 @@ CREATE TABLE migrations (
     filename   text PRIMARY KEY,
     file_mtime timestamptz NOT NULL,
     file_size  bigint NOT NULL,
-    sha1       char(40) NOT NULL,
+    sha256     char(64) NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT now()
 )
 """
@@ -43,7 +43,7 @@ EXPECTED_COLUMNS: dict[str, tuple[str, int | None]] = {
     "filename": ("text", None),
     "file_mtime": ("timestamp with time zone", None),
     "file_size": ("bigint", None),
-    "sha1": ("character", 40),
+    "sha256": ("character", 64),
     "applied_at": ("timestamp with time zone", None),
 }
 
@@ -56,7 +56,7 @@ class FileInfo:
     path: Path
     mtime: datetime
     size: int
-    sha1: str
+    sha256: str
 
     @classmethod
     def read(cls, path: Path) -> FileInfo:
@@ -64,7 +64,7 @@ class FileInfo:
         mtime = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
             microseconds=path.stat().st_mtime_ns // 1000
         )
-        return cls(path.name, path, mtime, len(data), hashlib.sha1(data).hexdigest())
+        return cls(path.name, path, mtime, len(data), hashlib.sha256(data).hexdigest())
 
 
 @dataclass
@@ -111,10 +111,10 @@ def check_table(conn: psycopg.Connection) -> None:
 
 def compare(recorded: tuple, current: FileInfo) -> list[str]:
     """Return the fields that differ between the recorded row and the file now."""
-    mtime, size, sha1 = recorded
+    mtime, size, sha256 = recorded
     differences = []
-    if sha1 != current.sha1:
-        differences.append(f"sha1 recorded {sha1[:8]}... now {current.sha1[:8]}...")
+    if sha256 != current.sha256:
+        differences.append(f"sha256 recorded {sha256[:8]}... now {current.sha256[:8]}...")
     if size != current.size:
         differences.append(f"size recorded {size} now {current.size}")
     if mtime != current.mtime:
@@ -136,9 +136,9 @@ def migrate(conn: psycopg.Connection, directory: Path) -> Report:
     report = Report()
     check_table(conn)
     recorded = {
-        name: (mtime, size, sha1)
-        for name, mtime, size, sha1 in conn.execute(
-            "SELECT filename, file_mtime, file_size, sha1 FROM migrations"
+        name: (mtime, size, sha256)
+        for name, mtime, size, sha256 in conn.execute(
+            "SELECT filename, file_mtime, file_size, sha256 FROM migrations"
         )
     }
     files = [FileInfo.read(path) for path in sorted(directory.glob("*.sql"))]
@@ -170,9 +170,9 @@ def migrate(conn: psycopg.Connection, directory: Path) -> Report:
                 # The SQL comes from a file of the repository, not from a user.
                 conn.execute(info.path.read_text())  # ty: ignore[no-matching-overload]
                 conn.execute(
-                    "INSERT INTO migrations (filename, file_mtime, file_size, sha1)"
+                    "INSERT INTO migrations (filename, file_mtime, file_size, sha256)"
                     " VALUES (%s, %s, %s, %s)",
-                    (info.name, info.mtime, info.size, info.sha1),
+                    (info.name, info.mtime, info.size, info.sha256),
                 )
         except psycopg.Error as error:
             raise MigrationError(f"{info.name} failed:\n  {error_text(error)}") from error

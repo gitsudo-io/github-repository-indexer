@@ -516,7 +516,7 @@ uv run scripts/migrate-db.py --strict   # also exit with 1 on a warning (CI uses
 uv run scripts/migrate-db.py --reset    # drop the database, create it again, then migrate
 ```
 
-The script makes the table `migrations` on the first run. It has one row for each applied file: `filename`, `file_mtime`, `file_size`, `sha1` and `applied_at`. Then, in order of file name, it prints `unchanged <file>` or `applied <file>`, and at the end `applied N, unchanged N, warnings N`. If the table `migrations` exists but its columns are not the expected ones, the script prints the difference and stops.
+The script makes the table `migrations` on the first run. It has one row for each applied file: `filename`, `file_mtime`, `file_size`, `sha256` and `applied_at`. Then, in order of file name, it prints `unchanged <file>` or `applied <file>`, and at the end `applied N, unchanged N, warnings N`. If the table `migrations` exists but its columns are not the expected ones, the script prints the difference and stops.
 
 With `--reset`, the script drops the database in `INDEXER_DATABASE_URL` and creates it again. Then it applies all the files to the empty database. Use it to start again from nothing. It also deletes `webhook_events`, the source of truth for the other tables (see section 10). It works together with `--strict` and `--dir`. It is destructive, so the script prints a warning before it changes anything:
 
@@ -534,12 +534,12 @@ Exit codes: 0 for success, 1 for an error (a failing file, a wrong `migrations` 
 
 | Warning | Meaning | What to do |
 | :-- | :-- | :-- |
-| `<file> was changed after it was applied: ...` | The sha1, size or mtime of an applied file is not the recorded one. The message shows both values. The script does not apply the file again | If the content changed, put it back and add a new migration. If only the mtime differs, see below |
+| `<file> was changed after it was applied: ...` | The SHA-256, size or mtime of an applied file is not the recorded one. The message shows both values. The script does not apply the file again | If the content changed, put it back and add a new migration. If only the mtime differs, see below |
 | `<file> is new but sorts before the already applied <file>` | A new file has a name that sorts before the last applied file. The script still applies it | Check that the order does not matter. Use the next number for new files |
 | `<file> was applied, but the file is no longer in <folder>` | The database has a row for a file that is not there | Put the file back. Do not delete migrations |
 | `<file> does not match NNNN-description.sql` | The file name is not in the expected form | Rename the file |
 
-Git does not keep the modification time of a file. After a fresh clone, or in CI with a database that was migrated on another computer, every applied file shows an `mtime` warning, although the content is the same. The sha1 and the size show a real change.
+Git does not keep the modification time of a file. After a fresh clone, or in CI with a database that was migrated on another computer, every applied file shows an `mtime` warning, although the content is the same. The SHA-256 and the size show a real change.
 
 An error in a file prints the file name and the Postgres message, detail and position. The file is not recorded, and the later files do not run. Fix the file and run the script again.
 
