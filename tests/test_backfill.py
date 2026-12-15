@@ -2,13 +2,19 @@
 
 import argparse
 import asyncio
+import csv
 import json
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx2
 import pytest
-from fakes import FakeGitHubClient, InMemoryDeliveryStore, InMemoryPullRequestProjection
+from fakes import (
+    FakeGitHubClient,
+    InMemoryDeliveryStore,
+    InMemoryPullRequestProjection,
+)
 from payloads import rest_pull_request
 from postgres_support import apply_migrations, fresh_database, load_script, needs_postgres
 from psycopg_pool import AsyncConnectionPool
@@ -229,6 +235,137 @@ def test_in_postgres_a_rerun_keeps_one_event_and_the_job_reads_it(url: str) -> N
     assert [action for _, action in events] == ["backfill"]  # one event, not two
     assert jobs == 2  # a rerun adds a job. The job does not embed it again: the hash is the same.
     assert title == "Old one"
+
+
+# ---- the ETags of the pages ----
+
+PAGE_1 = (
+    "https://api.github.test/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100"
+)
+PAGE_2 = "https://api.github.test/repos/o/r/pulls?page=2"
+
+
+def etag_client(
+    handler: Callable[[httpx2.Request], httpx2.Response], etag_file: Path | None
+) -> GitHubClientHttpxAdapter:
+    http = httpx2.AsyncClient(
+        base_url="https://api.github.test", transport=httpx2.MockTransport(handler)
+    )
+    return GitHubClientHttpxAdapter(client=http, etag_file=etag_file)
+
+
+def two_pages(
+    request: httpx2.Request, *, changed: bool = False, seen: list[httpx2.Request] | None = None
+) -> httpx2.Response:
+    """Two pages. The ETag of page 1 is `"a"`. Page 2 has the ETag `"b"`, or `"c"` if changed."""
+    if seen is not None:
+        seen.append(request)
+    if request.url.params.get("page") == "2":
+        tag = '"c"' if changed else '"b"'
+        if request.headers.get("if-none-match") == tag:
+            return httpx2.Response(304)
+        return httpx2.Response(200, json=[rest_pull_request(pr_id=3)], headers={"ETag": tag})
+    if request.headers.get("if-none-match") == '"a"':
+        return httpx2.Response(304)
+    link = f'<{PAGE_2}>; rel="next"'
+    items = [rest_pull_request(pr_id=1), rest_pull_request(pr_id=2)]
+    return httpx2.Response(200, json=items, headers={"Link": link, "ETag": '"a"'})
+
+
+def rows(path: Path) -> list[list[str]]:
+    with path.open(newline="", encoding="utf-8") as file:
+        return list(csv.reader(file))
+
+
+def test_the_client_keeps_the_etag_of_each_page_with_its_next_link(tmp_path: Path) -> None:
+    path = tmp_path / "tmp" / "etags.csv"  # the folder does not exist yet
+
+    assert collect(etag_client(two_pages, path)) == [1, 2, 3]
+
+    assert rows(path) == [
+        ["url", "etag", "next_url"],
+        [PAGE_1, '"a"', PAGE_2],
+        [PAGE_2, '"b"', ""],
+    ]
+    assert not path.with_name("etags.csv.tmp").exists()
+
+
+def test_a_page_that_did_not_change_is_skipped_and_the_next_page_is_still_read(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "etags.csv"
+    collect(etag_client(two_pages, path))
+    seen: list[httpx2.Request] = []
+    client = etag_client(lambda request: two_pages(request, changed=True, seen=seen), path)
+
+    assert collect(client) == [3]  # page 1 gave 304, so only page 2 gave items
+
+    assert [r.headers.get("if-none-match") for r in seen] == ['"a"', '"b"']
+    assert client.pages_not_modified == 1
+    assert rows(path)[2] == [PAGE_2, '"c"', ""]
+
+
+def test_when_no_page_changed_no_item_comes_back(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    collect(etag_client(two_pages, path))
+    client = etag_client(two_pages, path)
+
+    assert collect(client) == []
+
+    assert client.pages_not_modified == 2
+
+
+def test_a_page_is_not_remembered_until_the_caller_took_all_its_items(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    client = etag_client(two_pages, path)
+
+    async def take_one() -> None:
+        async for _ in client.list_pull_requests("o", "r"):
+            break  # a failure in the middle of the first page
+
+    asyncio.run(take_one())
+
+    assert not path.exists()
+    assert collect(etag_client(two_pages, path)) == [1, 2, 3]  # nothing was hidden
+
+
+def test_a_page_that_stops_at_since_is_not_remembered(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    items = [rest_pull_request(pr_id=1, updated_at="2026-12-01T12:00:00Z")]
+    client = etag_client(
+        lambda request: httpx2.Response(200, json=items, headers={"ETag": '"a"'}), path
+    )
+
+    assert collect(client, since=datetime(2026, 12, 5, tzinfo=UTC)) == []
+
+    assert not path.exists()
+
+
+def test_the_client_sends_no_if_none_match_without_a_file() -> None:
+    seen: list[httpx2.Request] = []
+
+    collect(etag_client(lambda request: two_pages(request, seen=seen), None))
+
+    assert all("if-none-match" not in r.headers for r in seen)
+
+
+def test_an_answer_without_an_etag_is_not_remembered(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+
+    collect(etag_client(lambda request: httpx2.Response(200, json=[]), path))
+
+    assert not path.exists()
+
+
+def test_the_client_ignores_rows_of_the_file_that_are_not_valid(tmp_path: Path) -> None:
+    path = tmp_path / "etags.csv"
+    path.write_text(f'url,etag,next_url\n{PAGE_1},,\n,"a",\n{PAGE_2},b,\n')
+    seen: list[httpx2.Request] = []
+
+    collect(etag_client(lambda request: two_pages(request, seen=seen), path))
+
+    # page 1 has no usable row, so it is read without a tag
+    assert seen[0].headers.get("if-none-match") is None
 
 
 # ---- the repository argument of the script ----
