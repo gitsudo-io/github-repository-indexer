@@ -1,8 +1,9 @@
-# Labelled queries for scripts/evaluate-search.py. A person judged which pull requests are
+# Labelled queries for scripts/evaluate-search.py. A person confirmed the labels of the last query;
+# the other labels are not yet checked by a person. They tell which pull requests are
 # relevant to each query (by the title and the description of the pull request).
 # A plain number is a pull request of `repository`. Use owner/name#number for another repository.
-# These are PRs of the repository itself and of aisrael/sandbox, so the set needs the backfill of
-# both. Add queries when you find a search that fails.
+# These are PRs of the repository itself and of yaml-schema/yaml-schema, so the set needs the
+# backfill of both. Add queries when you find a search that fails.
 repository: gitsudo-io/github-repository-indexer
 queries:
   - query: how are webhook deliveries saved in the database
@@ -26,4 +27,13 @@ queries:
   - query: update the pull request tables as each webhook event arrives
     relevant: [10, 18]
   - query: releasing a new version
-    relevant: ["aisrael/sandbox#1", "aisrael/sandbox#3", "aisrael/sandbox#5", "aisrael/sandbox#6"]
+    relevant:
+      [
+        "yaml-schema/yaml-schema#12",
+        "yaml-schema/yaml-schema#18",
+        "yaml-schema/yaml-schema#21",
+        "yaml-schema/yaml-schema#39",
+        "yaml-schema/yaml-schema#42",
+        "yaml-schema/yaml-schema#56",
+        "yaml-schema/yaml-schema#66",
+      ]

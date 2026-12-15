@@ -212,9 +212,10 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
-| `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.8 |
+| `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
+| `scripts/benchmark.py`, `scripts/make-benchmark-queries.py` | Measures requests per second and latency of `/search`, and makes its queries. See section 10.8 |
 | `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
@@ -694,7 +695,7 @@ curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json'
 - `mode`: `hybrid` (the default), `lexical` (words only, no embedding model) or `dense` (meaning only). Hybrid takes the best 50 results of each part and fuses them with reciprocal rank fusion (RRF, constant 60). The scores of two modes are not comparable.
 - Filters: `repository` (`owner/name`), `state` (`open` or `closed`), and `label` (`labels` in the JSON body). A pull request must have all the labels. `limit` is 1 to 50 (the default is 10).
 - Each result has `id`, `number`, `title`, `url`, `state`, `repository`, `score`, `rerank_score` and `snippet`.
-- `rerank` (`false` by default, see ADR 0010): with `rerank=true`, the search takes the best 10 results (or `limit`, if it is more), and a reranker (section 10.8) puts them in a better order. The results are then in the order of `rerank_score` (0 to 1). `score` stays the score of the search. Without `rerank`, `rerank_score` is `null`, and the search is as fast as before. The reranker reads the title and the first 800 characters of the body. The first reranked search loads the model (about 5 seconds), and the next ones take about 1 to 2 seconds. A search with `rerank=true` needs `uv sync --extra embedding`, also in `lexical` mode. Try it: `curl -s 'http://127.0.0.1:8080/search?query=deploy+to+production&rerank=true'`.
+- `rerank` (`false` by default, see ADR 0010): with `rerank=true`, the search takes the best 10 results (or `limit`, if it is more), and a reranker (section 10.9) puts them in a better order. The results are then in the order of `rerank_score` (0 to 1). `score` stays the score of the search. Without `rerank`, `rerank_score` is `null`, and the search is as fast as before. The reranker reads the title and the first 800 characters of the body. The first reranked search loads the model (about 5 seconds), and the next ones take about 1 to 2 seconds. A search with `rerank=true` needs `uv sync --extra embedding`, also in `lexical` mode. Try it: `curl -s 'http://127.0.0.1:8080/search?query=deploy+to+production&rerank=true'`.
 - The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. A pull request that has no embedding yet is found only by its words.
 - The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
 
@@ -720,14 +721,30 @@ uv run --extra embedding scripts/evaluate-search.py eval/queries/github-reposito
 uv run --extra embedding scripts/evaluate-search.py eval/queries/github-repository-indexer.yaml --k 3 --variant dense --variant hybrid
 ```
 
-- A query set is a YAML file in `eval/queries/`. Each query has the pull requests that a person judged relevant: a number (of the `repository` at the top of the file) or `owner/name#number`. The format is described in `indexer.domain.evaluation.parse_query_set`. The set of this repository needs the backfill of `gitsudo-io/github-repository-indexer` and of `aisrael/sandbox`.
+- A query set is a YAML file in `eval/queries/`. Each query has the pull requests that a person judged relevant: a number (of the `repository` at the top of the file) or `owner/name#number`. The format is described in `indexer.domain.evaluation.parse_query_set`. The set of this repository needs the backfill of `gitsudo-io/github-repository-indexer` and of `yaml-schema/yaml-schema`.
 - The table has the recall at `k` (the share of the relevant pull requests in the first `k` results, `--k`, 10 by default), the MRR (the mean of 1 divided by the rank of the first relevant result), and the p50 and p95 time of the search in milliseconds. The time does not include the embedding of the query. The script also prints the size of the two search indexes, and the relevant pull requests that were not found.
 - The text is also saved to `tmp/eval-DATE.md`, or to `--output`.
 - Variants are in `VARIANTS` in the script: `lexical`, `dense` and `hybrid` (the three modes of the Postgres backend), and the same three with a reranker: `lexical-rerank`, `dense-rerank` and `hybrid-rerank` (`RerankingSearchBackend`). The time of a `-rerank` variant includes the reranker. A new approach is one more entry that builds a `Variant` (a `SearchBackend` and a mode).
 - A small corpus makes `recall@10` look good: with 19 pull requests, the first 10 results are half of the corpus. Use a small `--k` until the corpus is larger.
 - The tests are in `tests/test_evaluation.py`.
 
-### 10.8 The reranker
+### 10.8 Measure the speed of the search
+
+`scripts/benchmark.py` sends `POST /search` requests to a running service, and prints the requests per second and the latency. It does not measure the accuracy (use `scripts/evaluate-search.py` for that, section 10.7).
+
+```sh
+uv run scripts/benchmark.py
+uv run scripts/benchmark.py --mode hybrid --rerank off --duration 60 --concurrency 8
+```
+
+- The service must run (`uvicorn indexer.app:app --port 8080`). The URL is `--url`, or `http://127.0.0.1:INDEXER_PORT`. The service, the models and the script share the computer, so the numbers are for this machine only.
+- The script runs each mode (`--mode`: `hybrid`, `lexical`, `dense` or `all`) with each setting of `--rerank` (`off`, `on` or `all`). Each run has a warm-up (`--warmup`, 5 seconds, not counted) and a measurement (`--duration`, 30 seconds), with `--concurrency` requests at the same time (4) and `--limit` results for each search (10). A reranked search takes seconds, so use a longer `--duration` for it.
+- The queries are the lines of `scripts/benchmark_queries.txt` (`--queries-file`). Each query has 3 words of one pull request of this repository or of `yaml-schema/yaml-schema`, so a lexical search finds results. Every run sends the same queries in the same order. Make the file again with `uv run scripts/make-benchmark-queries.py` when the pull requests change (it reads `INDEXER_DATABASE_URL`; the options are `--count`, `--words`, `--seed`, `--repository` and `--output`).
+- The table has the number of requests, the errors, the requests per second, and the mean, p50, p95, p99 and maximum latency in milliseconds. If a request failed, the script lists the queries and the errors under the table.
+- Exit code: 0 when it finished, 1 when the service is not reachable, 2 when the arguments are not valid.
+- The tests of the query maker are in `tests/test_benchmark_queries.py`.
+
+### 10.9 The reranker
 
 A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. `/search` uses it when a request has `rerank=true` (section 10.6, ADR 0010). Stage 4.2 and later will use it too.
 
