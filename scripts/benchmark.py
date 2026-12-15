@@ -10,9 +10,10 @@ requests at the same time. Before that, it sends requests for `--warmup` seconds
 in the same way, and it does not count them: the first request loads the models, and the
 database needs a moment to fill its caches. Use `--warmup 0` for no warm-up.
 
-Each query is a few words from `scripts/benchmark_words.txt` (words from the pull requests).
-The queries come from a fixed seed, so each run of the script sends the same ones, in the same
-order, to every configuration.
+The queries are the lines of `scripts/benchmark_queries.txt` (`--queries-file`). Each query has
+words of one pull request, so a lexical search finds results. Make the file with
+`scripts/make-benchmark-queries.py`. Each run sends the same queries, in the same order, to every
+configuration.
 
 It prints a Markdown table: the number of requests, the errors, the requests per second, and the
 mean, p50, p95, p99 and maximum latency in milliseconds. It does not measure the accuracy of the
@@ -32,7 +33,6 @@ import argparse
 import asyncio
 import collections
 import os
-import random
 import statistics
 import sys
 import time
@@ -49,19 +49,14 @@ RERANK_SETTINGS: dict[str, tuple[bool, ...]] = {
     "on": (True,),
 }
 """The values of `rerank` that each choice of `--rerank` runs."""
-WORDS_FILE = Path(__file__).with_name("benchmark_words.txt")
+QUERIES_FILE = Path(__file__).with_name("benchmark_queries.txt")
 
 
-def load_words(path: Path) -> list[str]:
-    words = [line.strip() for line in path.read_text().splitlines() if line.strip()]
-    if not words:
-        raise ValueError(f"{path} has no words")
-    return words
-
-
-def make_queries(words: list[str], count: int, words_per_query: int, seed: int) -> list[str]:
-    chooser = random.Random(seed)
-    return [" ".join(chooser.choices(words, k=words_per_query)) for _ in range(count)]
+def load_queries(path: Path) -> list[str]:
+    queries = [line.strip() for line in path.read_text().splitlines() if line.strip()]
+    if not queries:
+        raise ValueError(f"{path} has no queries")
+    return queries
 
 
 async def request(
@@ -150,10 +145,8 @@ class Arguments(argparse.Namespace):
     warmup: float = 5.0
     duration: float = 30.0
     concurrency: int = 4
-    words_per_query: int = 3
     limit: int = 10
-    seed: int = 1
-    words_file: Path = WORDS_FILE
+    queries_file: Path = QUERIES_FILE
     url: str = f"http://127.0.0.1:{os.environ.get('INDEXER_PORT', '8080')}"
 
 
@@ -164,8 +157,7 @@ HEADER = [
 
 
 async def benchmark(args: Arguments) -> int:
-    words = load_words(args.words_file)
-    queries = make_queries(words, 1000, args.words_per_query, args.seed)
+    queries = load_queries(args.queries_file)
     modes = MODES if args.mode == "all" else (args.mode,)
     rerank_values = RERANK_SETTINGS[args.rerank]
 
@@ -198,9 +190,8 @@ async def benchmark(args: Arguments) -> int:
         [
             f"{args.warmup:g} s of warm-up and {args.duration:g} s of measurement for each run",
             f"{args.concurrency} at the same time",
-            f"{args.words_per_query} words for each query",
+            f"{len(queries)} queries",
             f"limit {args.limit}",
-            f"seed {args.seed}",
         ]
     )
     print(f"\n{settings_text}.")
@@ -227,22 +218,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--concurrency", type=int, default=defaults.concurrency, help="requests at the same time"
     )
-    parser.add_argument("--words-per-query", type=int, default=defaults.words_per_query)
     parser.add_argument("--limit", type=int, default=defaults.limit, help="results for each search")
-    parser.add_argument("--seed", type=int, default=defaults.seed)
-    parser.add_argument("--words-file", type=Path, default=defaults.words_file)
+    parser.add_argument("--queries-file", type=Path, default=defaults.queries_file)
     parser.add_argument("--url", default=defaults.url)
     args = parser.parse_args(argv, namespace=Arguments())
     if args.duration <= 0:
         parser.error("--duration must be more than 0")
     if args.warmup < 0:
         parser.error("--warmup must be 0 or more")
-    if args.concurrency < 1 or args.words_per_query < 1:
-        parser.error("--concurrency and --words-per-query must be 1 or more")
+    if args.concurrency < 1:
+        parser.error("--concurrency must be 1 or more")
     if not 1 <= args.limit <= 50:
         parser.error("--limit must be from 1 to 50")
     try:
-        load_words(args.words_file)
+        load_queries(args.queries_file)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

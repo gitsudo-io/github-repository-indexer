@@ -37,7 +37,7 @@ def parse_query_set(data: object) -> list[LabelledQuery]:
     repository: gitsudo-io/github-repository-indexer   # for the plain numbers below
     queries:
       - query: how are jobs processed?
-        relevant: [18, "aisrael/sandbox#1"]             # a number, or owner/name#number
+        relevant: [18, "yaml-schema/yaml-schema#12"]             # a number, or owner/name#number
     ```
     """
     if not isinstance(data, Mapping):
