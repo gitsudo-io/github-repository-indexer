@@ -167,7 +167,7 @@ def test_the_client_reads_the_pages_of_the_manual_links() -> None:
     client, _ = client_with(handler, token="t")
 
     async def run() -> list[tuple[int, list[tuple[str, int]]]]:
-        return [item async for item in client.list_manual_closing_links("o", "r")]
+        return [item async for item in client.list_closing_links("o", "r")]
 
     assert asyncio.run(run()) == [(7, [("o/r", 4)]), (8, [("o/r", 4)])]
 

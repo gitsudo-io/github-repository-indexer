@@ -1,0 +1,8 @@
+# Made by scripts/export-links.py. The links that GitHub records.
+repository: yaml-schema/yaml-schema
+links:
+  - {source: 32, type: closes, target: 31, origin: body}
+  - {source: 34, type: closes, target: 28, origin: body}
+  - {source: 38, type: closes, target: 23, origin: body}
+  - {source: 68, type: closes, target: 67, origin: body}
+  - {source: 76, type: closes, target: 75, origin: body}

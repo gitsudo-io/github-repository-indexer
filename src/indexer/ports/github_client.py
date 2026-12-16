@@ -42,13 +42,14 @@ class GitHubClient(Protocol):
         """
         ...
 
-    def list_manual_closing_links(
-        self, owner: str, repository: str
+    def list_closing_links(
+        self, owner: str, repository: str, *, manual_only: bool = False
     ) -> AsyncIterator[tuple[int, list[tuple[str, int]]]]:
-        """Give each pull request: its number, and the issues that a person linked to it by hand.
+        """Give each pull request: its number, and the issues that it closes.
 
         An issue is (`owner/name`, number). A pull request with no such link has an empty list.
-        It does not give the links from closing keywords. GitHub needs a token for this.
+        With `manual_only`, only the links that a person made by hand are given, and not those
+        from closing keywords. GitHub needs a token for this.
         """
         ...
 
