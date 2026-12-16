@@ -3,7 +3,8 @@
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 
 # The IDs can become folder names or file names, and anyone who can sign a body controls them.
@@ -30,6 +31,8 @@ class Delivery:
 
     headers: Mapping[str, str]
     body: bytes
+    received_at: datetime | None = field(default=None, compare=False)
+    """When the service received it. Only a delivery that was read from the store has it."""
 
     def __post_init__(self) -> None:
         lower = {name.lower(): value for name, value in self.headers.items()}

@@ -314,17 +314,18 @@ def run_script(
     return backfill_script.main(list(args)), calls, ""
 
 
-def test_the_script_reads_the_pull_requests_and_the_issues_by_default(
+def test_the_script_reads_all_kinds_by_default(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, calls, _ = run_script(monkeypatch, "yaml-schema/yaml-schema")
 
     assert code == 0
-    assert calls[0]["kinds"] == ("pull-requests", "issues")
+    assert calls[0]["kinds"] == ("pull-requests", "issues", "links")
     assert calls[0]["arguments"][2:4] == ("yaml-schema", "yaml-schema")
     assert capsys.readouterr().out.splitlines() == [
         "queued 2 pull requests (1 skipped, 3 pages not modified)",
         "queued 2 issues (1 skipped, 3 pages not modified)",
+        "queued 2 links (1 skipped, 3 pages not modified)",
     ]
 
 

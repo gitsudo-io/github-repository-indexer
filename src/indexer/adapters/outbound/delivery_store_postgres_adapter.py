@@ -40,7 +40,7 @@ class DeliveryStorePostgresAdapter:
         return [f"postgres:webhook_events/{delivery.delivery_id}", "postgres:jobs"]
 
 
-SELECT = "SELECT headers, body FROM webhook_events WHERE delivery_id = %s"
+SELECT = "SELECT headers, body, received_at FROM webhook_events WHERE delivery_id = %s"
 
 
 class DeliveryReaderPostgresAdapter:
@@ -55,8 +55,8 @@ class DeliveryReaderPostgresAdapter:
             row = await cursor.fetchone()
         if row is None:
             return None
-        headers, body = row
-        return Delivery(headers=headers, body=bytes(body))
+        headers, body, received_at = row
+        return Delivery(headers=headers, body=bytes(body), received_at=received_at)
 
 
 def event_params(delivery: Delivery) -> tuple[object, ...]:

@@ -380,8 +380,21 @@ class FakeGitHubClient:
         self.pull_requests = pull_requests or []
         self.issues = issues or []
         self.repository = repository or {}
+        self.manual_links: dict[int, list[tuple[str, int]]] = {}
+        self.related: dict[int, list[tuple[str, int]]] = {}
         self.calls: list[tuple[str, str, datetime | None]] = []
         self.issue_calls: list[tuple[str, str, datetime | None]] = []
+
+    async def list_manual_closing_links(
+        self, owner: str, repository: str
+    ) -> AsyncGenerator[tuple[int, list[tuple[str, int]]]]:
+        for number, targets in self.manual_links.items():
+            yield number, targets
+
+    async def list_related_issues(
+        self, owner: str, repository: str, number: int
+    ) -> list[tuple[str, int]]:
+        return self.related.get(number, [])
 
     async def list_pull_requests(
         self, owner: str, repository: str, *, since: datetime | None = None
