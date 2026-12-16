@@ -562,7 +562,7 @@ An error in a file prints the file name and the Postgres message, detail and pos
 
 ## 10. Tables from the events
 
-The tables `pull_requests`, `pull_request_labels`, `labels`, `repositories` and `repository_owners` are projections of `webhook_events`. Two things write them with the same rules:
+The tables `pull_requests`, `pull_request_labels`, `issues`, `issue_labels`, `labels`, `repositories` and `repository_owners` are projections of `webhook_events`. Two things write them with the same rules:
 
 - **The live projector.** When a `pull_request` delivery arrives, the service saves it and then updates the tables in one transaction. The log has one line for the result, for example `Delivery <id>: projection applied`. The result is `applied`, `stale` (the table has a newer version of the pull request, so nothing changed), `ignored` (not a `pull_request` event) or `invalid` (a payload that the projector cannot read). A projection that fails with an error never fails the webhook: GitHub still gets 202, and the log has the error and the advice to run the rebuild. Events can arrive in any order: each row changes only if the event is not older than the row (`updated_at`).
 - **The rebuild script** (section 10.1), which empties a table and replays all the events.
@@ -576,9 +576,10 @@ uv run scripts/rebuild-tables.py --table owners
 uv run scripts/rebuild-tables.py --table repositories
 uv run scripts/rebuild-tables.py --table labels
 uv run scripts/rebuild-tables.py --table pull_requests
+uv run scripts/rebuild-tables.py --table issues
 ```
 
-Give `--table` more than once, or a list with commas, to rebuild several tables in one run. `--all` rebuilds all four. One of `--table` and `--all` is required.
+Give `--table` more than once, or a list with commas, to rebuild several tables in one run. `--all` rebuilds all five. One of `--table` and `--all` is required.
 
 ```sh
 uv run scripts/rebuild-tables.py --table labels,pull_requests
@@ -595,11 +596,14 @@ flowchart LR
     owners --> pull_requests
     repositories --> pull_requests
     labels --> pull_requests
+    owners --> issues
+    repositories --> issues
+    labels --> issues
 ```
 
-An arrow means "is needed by". `--table` is one of `owners`, `repositories`, `labels` and `pull_requests`. The script reads `INDEXER_DATABASE_URL`, deletes all the rows of that table, and replays the `pull_request` events. It does this in one transaction. If anything fails, the transaction rolls back and the tables keep their rows (all of them, if you gave more than one).
+An arrow means "is needed by". `--table` is one of `owners`, `repositories`, `labels`, `pull_requests` and `issues`. The script reads `INDEXER_DATABASE_URL`, deletes all the rows of that table, and replays the events that the table is made from: the `pull_request` events for `pull_requests`, the `issues` events for `issues`, and both kinds for `owners`, `repositories` and `labels`. It does this in one transaction. If anything fails, the transaction rolls back and the tables keep their rows (all of them, if you gave more than one).
 
-Each table is rebuilt alone: the script writes only that table. The only exception is `pull_requests`, which also deletes and makes again its rows in `pull_request_labels` (the `labels` list of each event gives them). The tables point to each other with foreign keys (see the graph). To rebuild everything, use `--all`, or rebuild them in the order of the graph. If a table needs a table that has old or missing rows, a foreign key fails. This is an accepted risk for now. The script then prints the error and a hint with the table to rebuild first, for example `Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories (or both together: --table repositories,labels)`. The foreign keys are checked at the commit, so a table that other tables point to (for example `labels`) can be rebuilt while they have rows, if the events name all the rows that they use. If not, the script says which table to rebuild.
+Each table is rebuilt alone: the script writes only that table. The only exceptions are `pull_requests`, which also deletes and makes again its rows in `pull_request_labels`, and `issues`, which does the same for `issue_labels` (the `labels` list of each event gives them). The tables point to each other with foreign keys (see the graph). To rebuild everything, use `--all`, or rebuild them in the order of the graph. If a table needs a table that has old or missing rows, a foreign key fails. This is an accepted risk for now. The script then prints the error and a hint with the table to rebuild first, for example `Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories (or both together: --table repositories,labels)`. The foreign keys are checked at the commit, so a table that other tables point to (for example `labels`) can be rebuilt while they have rows, if the events name all the rows that they use. If not, the script says which table to rebuild.
 
 How the replay works:
 

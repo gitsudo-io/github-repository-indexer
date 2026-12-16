@@ -1,11 +1,13 @@
-"""Payloads of `pull_request` events for tests. They are made from a trimmed real payload."""
+"""Payloads of `pull_request` and `issues` events for tests, made from trimmed real data."""
 
 import copy
 import json
 from pathlib import Path
 from typing import Any
 
-PAYLOAD = json.loads((Path(__file__).parent / "fixtures" / "pull_request_opened.json").read_text())
+FIXTURES = Path(__file__).parent / "fixtures"
+PAYLOAD = json.loads((FIXTURES / "pull_request_opened.json").read_text())
+ISSUE_PAYLOAD = json.loads((FIXTURES / "issues_opened.json").read_text())
 
 
 def pr_payload(
@@ -57,3 +59,34 @@ def rest_pull_request(**kwargs: Any) -> dict[str, Any]:
     item = payload["pull_request"]
     item["base"] = {"ref": "main", "repo": payload["repository"]}
     return item
+
+
+def issue_payload(
+    *,
+    issue_id: int = 1,
+    number: int = 1,
+    title: str = "Title",
+    state: str = "open",
+    updated_at: str = "2026-12-14T10:00:00Z",
+    repo_id: int = 10,
+    repo_name: str = "indexer",
+    owner_login: str = "gitsudo-io",
+    labels: list[str] | None = None,
+) -> dict[str, Any]:
+    """The payload of an `issues` event. The arguments are the ones of `pr_payload`."""
+    payload = copy.deepcopy(ISSUE_PAYLOAD)
+    payload["issue"].update(
+        id=issue_id,
+        number=number,
+        title=title,
+        state=state,
+        updated_at=updated_at,
+        created_at="2026-12-14T09:00:00Z",
+        closed_at=updated_at if state == "closed" else None,
+        state_reason="completed" if state == "closed" else None,
+    )
+    payload["repository"].update(id=repo_id, name=repo_name)
+    payload["repository"]["owner"]["login"] = owner_login
+    if labels is not None:
+        payload["issue"]["labels"] = [label_payload(name) for name in labels]
+    return payload

@@ -5,15 +5,18 @@ Usage: uv run scripts/rebuild-tables.py --table pull_requests
        uv run scripts/rebuild-tables.py --table labels --table pull_requests
        uv run scripts/rebuild-tables.py --all
 
-The tables are `owners`, `repositories`, `labels` and `pull_requests`. `--table` can be given
-more than once, and each value can be a list with commas. `--all` means all the tables. The
+The tables are `owners`, `repositories`, `labels`, `pull_requests` and `issues`. `--table` can be
+given more than once, and each value can be a list with commas. `--all` means all the tables. The
 script writes only the tables that you ask for. (`pull_requests` also has its rows in
-`pull_request_labels`, so it deletes and writes those too.)
+`pull_request_labels`, and `issues` in `issue_labels`, so it deletes and writes those too.)
+`pull_requests` is made from the `pull_request` events, and `issues` from the `issues` events.
+`owners`, `repositories` and `labels` are made from both kinds of event.
 
 The tables depend on each other through foreign keys. `DEPENDS_ON` is the graph of these
 dependencies. When you ask for more than one table, the script puts them in the order of the
 graph, and does one pass over the events. For each event it writes the tables that the event
-needs first (for example `labels`), and then the tables that need them (`pull_requests`).
+needs first (for example `labels`), and then the tables that need them (`pull_requests`,
+`issues`).
 
 The events in `webhook_events` are the source of truth. A table such as `pull_requests` is
 derived from them, so it can be deleted and made again at any time. See
@@ -41,6 +44,13 @@ from graphlib import TopologicalSorter
 
 import psycopg
 
+from indexer.adapters.outbound.issue_sql import (
+    DELETE_ISSUE_LABELS,
+    INSERT_ISSUE_LABEL,
+    UPSERT_ISSUE,
+    issue_label_params,
+    issue_params,
+)
 from indexer.adapters.outbound.pull_request_sql import (
     DELETE_PULL_REQUEST_LABELS,
     INSERT_PULL_REQUEST_LABEL,
@@ -56,21 +66,31 @@ from indexer.adapters.outbound.repository_sql import (
     owner_params,
     repository_params,
 )
+from indexer.domain.event_fields import InvalidEventError
+from indexer.domain.issue_snapshot import IssueSnapshot, parse_issue_event
 from indexer.domain.pull_request_snapshot import (
-    InvalidPullRequestEventError,
     PullRequestSnapshot,
     parse_pull_request_event,
 )
 
-# The events of one pull request are replayed in the order of their own `updated_at`, and
-# then in the order that they arrived. So the last event of a pull request is the newest one.
-# The SQL is the same as the one of the job (see `pull_request_sql.py`).
-SELECT_PULL_REQUEST_EVENTS = """
-SELECT delivery_id, payload
+# The events of one pull request (or one issue) are replayed in the order of their own
+# `updated_at`, and then in the order that they arrived. So the last event of an item is the
+# newest one. The SQL is the same as the one of the jobs (see `pull_request_sql.py` and
+# `issue_sql.py`). Pull requests and issues share one sequence of events: the order is by time.
+SELECT_EVENTS = """
+SELECT delivery_id, event, payload
 FROM webhook_events
-WHERE event = 'pull_request'
-ORDER BY payload #>> '{pull_request,updated_at}', received_at, delivery_id
+WHERE event = ANY(%s)
+ORDER BY coalesce(payload #>> '{pull_request,updated_at}', payload #>> '{issue,updated_at}'),
+         received_at, delivery_id
 """
+
+Snapshot = PullRequestSnapshot | IssueSnapshot
+
+PARSERS: dict[str, Callable[[object], Snapshot]] = {
+    "pull_request": parse_pull_request_event,
+    "issues": parse_issue_event,
+}
 
 
 @dataclass
@@ -91,27 +111,24 @@ class Report:
 
 # What each table needs: the SQL tables that the rebuild deletes (children first), and what it
 # writes for one snapshot. For `labels`, `applied` and `older` count labels, not events.
-Writer = Callable[[psycopg.Connection, PullRequestSnapshot, Report], None]
+Writer = Callable[[psycopg.Connection, Snapshot, Report], None]
 
 
-def write_owner(conn: psycopg.Connection, snapshot: PullRequestSnapshot, report: Report) -> None:
+def write_owner(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
     report.count(conn.execute(UPSERT_OWNER, owner_params(snapshot)).rowcount)
 
 
-def write_repository(
-    conn: psycopg.Connection, snapshot: PullRequestSnapshot, report: Report
-) -> None:
+def write_repository(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
     report.count(conn.execute(UPSERT_REPOSITORY, repository_params(snapshot)).rowcount)
 
 
-def write_labels(conn: psycopg.Connection, snapshot: PullRequestSnapshot, report: Report) -> None:
+def write_labels(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
     for label in snapshot.labels:
         report.count(conn.execute(UPSERT_LABEL, label_params(snapshot, label)).rowcount)
 
 
-def write_pull_request(
-    conn: psycopg.Connection, snapshot: PullRequestSnapshot, report: Report
-) -> None:
+def write_pull_request(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    assert isinstance(snapshot, PullRequestSnapshot)  # `rebuild` gives it only its own events
     changed = conn.execute(UPSERT_PULL_REQUEST, pull_request_params(snapshot)).rowcount
     report.count(changed)
     if changed:
@@ -121,31 +138,52 @@ def write_pull_request(
             conn.execute(INSERT_PULL_REQUEST_LABEL, pull_request_label_params(snapshot, label))
 
 
+def write_issue(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    assert isinstance(snapshot, IssueSnapshot)  # `rebuild` gives it only its own events
+    changed = conn.execute(UPSERT_ISSUE, issue_params(snapshot)).rowcount
+    report.count(changed)
+    if changed:
+        # The event has the full list of labels, so it replaces the links of the issue.
+        conn.execute(DELETE_ISSUE_LABELS, (snapshot.issue_id,))
+        for label in snapshot.labels:
+            conn.execute(INSERT_ISSUE_LABEL, issue_label_params(snapshot, label))
+
+
 @dataclass(frozen=True)
 class Table:
-    """A table that can be rebuilt: the SQL tables to empty first, and the writer."""
+    """A table that can be rebuilt: the SQL tables to empty first, the writer, and the events.
+
+    `events` are the kinds of event (`X-GitHub-Event`) that the table is made from.
+    """
 
     delete: tuple[str, ...]
     write: Writer
+    events: tuple[str, ...]
 
 
 TABLES: dict[str, Table] = {
-    "owners": Table(("repository_owners",), write_owner),
-    "repositories": Table(("repositories",), write_repository),
-    "labels": Table(("labels",), write_labels),
+    "owners": Table(("repository_owners",), write_owner, ("pull_request", "issues")),
+    "repositories": Table(("repositories",), write_repository, ("pull_request", "issues")),
+    "labels": Table(("labels",), write_labels, ("pull_request", "issues")),
     # The rows of `pull_request_labels` point to the pull requests, so they go first.
-    "pull_requests": Table(("pull_request_labels", "pull_requests"), write_pull_request),
+    "pull_requests": Table(
+        ("pull_request_labels", "pull_requests"), write_pull_request, ("pull_request",)
+    ),
+    # The rows of `issue_labels` point to the issues, so they go first.
+    "issues": Table(("issue_labels", "issues"), write_issue, ("issues",)),
 }
 
 # The tables that each table needs: a table can only be written after these. `pull_requests`
 # needs the owners and the repositories (the repository of a pull request), and the labels (the
-# links in `pull_request_labels`). `labels` needs the repositories as well, because each label
+# links in `pull_request_labels`). `issues` needs the same tables for its issues and its links in
+# `issue_labels`. `labels` needs the repositories as well, because each label
 # belongs to a repository.
 DEPENDS_ON: dict[str, tuple[str, ...]] = {
     "owners": (),
     "repositories": ("owners",),
     "labels": ("repositories",),
     "pull_requests": ("owners", "repositories", "labels"),
+    "issues": ("owners", "repositories", "labels"),
 }
 
 
@@ -163,31 +201,34 @@ FOREIGN_KEYS: dict[str, tuple[str, str]] = {
     "pull_requests_repository_id_fkey": ("pull_requests", "repositories"),
     "pull_request_labels_pull_request_id_fkey": ("pull_requests", "pull_requests"),
     "pull_request_labels_label_id_fkey": ("pull_requests", "labels"),
+    "issues_repository_id_fkey": ("issues", "repositories"),
+    "issue_labels_issue_id_fkey": ("issues", "issues"),
+    "issue_labels_label_id_fkey": ("issues", "labels"),
 }
 
 
-def pull_request_snapshots(
-    conn: psycopg.Connection, report: Report
-) -> Iterator[PullRequestSnapshot]:
-    """Read the `pull_request` events in the replay order. Skip those that cannot be read."""
+def snapshots(
+    conn: psycopg.Connection, kinds: tuple[str, ...], report: Report
+) -> Iterator[tuple[str, Snapshot]]:
+    """Read the events of these kinds in the replay order. Skip those that cannot be read."""
     # A named cursor reads the events in parts, so they are not all in memory at once.
-    with conn.cursor(name="pull_request_events") as events:
-        events.execute(SELECT_PULL_REQUEST_EVENTS)
-        for delivery_id, payload in events:
+    with conn.cursor(name="events") as events:
+        events.execute(SELECT_EVENTS, (list(kinds),))
+        for delivery_id, kind, payload in events:
             report.events += 1
             try:
-                yield parse_pull_request_event(payload)
-            except InvalidPullRequestEventError as error:
+                yield kind, PARSERS[kind](payload)
+            except InvalidEventError as error:
                 report.invalid += 1
                 print(f"warning: skipped {delivery_id}: {error}")
 
 
 def rebuild(conn: psycopg.Connection, names: list[str]) -> tuple[Report, dict[str, Report]]:
-    """Delete the rows of the tables, and write them again from the `pull_request` events.
+    """Delete the rows of the tables, and write them again from the events.
 
     `names` is in the order of `build_order`. The events are read once. For each event, the
-    tables are written in that order. Returns the report of the events, and a report for each
-    table (`deleted`, `applied` and `older`).
+    tables that are made from its kind are written, in that order. Returns the report of the
+    events, and a report for each table (`deleted`, `applied` and `older`).
     """
     events = Report()
     reports = {name: Report() for name in names}
@@ -196,9 +237,11 @@ def rebuild(conn: psycopg.Connection, names: list[str]) -> tuple[Report, dict[st
     for name in reversed(names):  # the tables that need other tables go first
         for sql_table in TABLES[name].delete:
             reports[name].deleted += conn.execute(f"DELETE FROM {sql_table}").rowcount  # pyright: ignore[reportArgumentType, reportCallIssue]
-    for snapshot in pull_request_snapshots(conn, events):
+    kinds = tuple(dict.fromkeys(kind for name in names for kind in TABLES[name].events))
+    for kind, snapshot in snapshots(conn, kinds, events):
         for name in names:
-            TABLES[name].write(conn, snapshot, reports[name])
+            if kind in TABLES[name].events:
+                TABLES[name].write(conn, snapshot, reports[name])
     return events, reports
 
 

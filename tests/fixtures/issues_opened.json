@@ -1,0 +1,42 @@
+{
+  "action": "opened",
+  "issue": {
+    "id": 4016585472,
+    "number": 35,
+    "title": "Behavior conflict between `patternProperties` and `additionalProperties`",
+    "state": "closed",
+    "state_reason": "completed",
+    "created_at": "2026-03-03T13:07:31Z",
+    "updated_at": "2026-03-10T09:12:32Z",
+    "closed_at": "2026-03-10T09:12:32Z",
+    "html_url": "https://github.com/yaml-schema/yaml-schema/issues/35",
+    "user": {
+      "login": "qay21",
+      "id": 87803479,
+      "type": "User"
+    },
+    "labels": [
+      {
+        "id": 7016135312,
+        "name": "bug",
+        "color": "d73a4a",
+        "default": true,
+        "description": "Something isn't working"
+      }
+    ],
+    "body": "It seems that there is a conflict between `patternProperties` and `additionalProperties`. As I understand the [json-schema spec about `additionalProperties`](https://json-schema.org/draft/2020-12/json-schema-core#additionalProperties), properties un-matched by explicit `properties` or by `patternProperties` should be handled by whatever rules are defined in `additionalProperties`. However, in curr"
+  },
+  "repository": {
+    "id": 807908635,
+    "name": "yaml-schema",
+    "full_name": "yaml-schema/yaml-schema",
+    "description": "Validate YAML documents using a YAML schema",
+    "private": false,
+    "visibility": "public",
+    "owner": {
+      "id": 174069561,
+      "login": "yaml-schema",
+      "type": "Organization"
+    }
+  }
+}
