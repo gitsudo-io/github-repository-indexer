@@ -150,14 +150,15 @@ SIMILAR_SQL: LiteralString = (
     f"ranked AS (SELECT * FROM fused){SIMILAR_SELECT_HITS}"
 )
 
-GET_SQL = """
+GET_FROM = """
 SELECT p.id AS pull_request_id, p.number, p.title, p.state, o.name || '/' || r.name AS repository,
        0.0::float8 AS score, p.title AS snippet, coalesce(p.body, '') AS body
 FROM pull_requests p
 JOIN repositories r ON r.id = p.repository_id
 JOIN repository_owners o ON o.id = r.owner_id
-WHERE o.name || '/' || r.name = %(repository)s AND p.number = %(number)s
 """
+GET_SQL = GET_FROM + "WHERE o.name || '/' || r.name = %(repository)s AND p.number = %(number)s"
+GET_BY_ID_SQL = GET_FROM + "WHERE p.id = %(id)s"
 
 
 class SearchBackendPostgresAdapter:
@@ -206,6 +207,14 @@ class SearchBackendPostgresAdapter:
         async with self._pool.connection() as connection:
             cursor = await connection.cursor(row_factory=dict_row).execute(
                 GET_SQL, {"repository": repository, "number": number}
+            )
+            row = await cursor.fetchone()
+        return None if row is None else SearchHit(**row)
+
+    async def get_by_id(self, pull_request_id: int) -> SearchHit | None:
+        async with self._pool.connection() as connection:
+            cursor = await connection.cursor(row_factory=dict_row).execute(
+                GET_BY_ID_SQL, {"id": pull_request_id}
             )
             row = await cursor.fetchone()
         return None if row is None else SearchHit(**row)

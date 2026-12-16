@@ -6,7 +6,7 @@ from collections.abc import Callable, Generator
 
 import psycopg
 import pytest
-from fakes import HashEmbedder, RecordingRunner
+from fakes import FakeReranker, HashEmbedder, RecordingRunner
 from fastapi.testclient import TestClient
 from payloads import pr_payload
 from postgres_support import apply_migrations, fresh_database, needs_postgres
@@ -57,7 +57,11 @@ def test_the_service_starts_and_stops_the_runner_it_is_given(database_url: str) 
 
 @needs_postgres
 def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_url: str) -> None:
-    app = create_app(settings=settings_for(database_url), embedder=HashEmbedder(1024))
+    app = create_app(
+        settings=settings_for(database_url),
+        embedder=HashEmbedder(1024),
+        related_reranker=FakeReranker(),
+    )
     payload = pr_payload(pr_id=5, number=3, title="Fix the login bug")
     body = json.dumps(payload).encode()
     headers = {
@@ -76,14 +80,22 @@ def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_
             def indexed() -> bool:
                 return conn.execute("SELECT count(*) FROM pull_request_search").fetchone() == (1,)
 
-            def job_done() -> bool:
-                return conn.execute("SELECT status FROM jobs").fetchone() == ("done",)
+            def jobs_done() -> bool:
+                rows = conn.execute("SELECT status FROM jobs").fetchall()
+                return rows == [("done",), ("done",)]
+
+            def related() -> bool:
+                return conn.execute(
+                    "SELECT related_content_hash FROM pull_request_search"
+                ).fetchone() != (None,)
 
             wait_until(indexed)
-            wait_until(job_done)  # the worker saves the row first, and completes the job after
-            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs").fetchall()
+            wait_until(jobs_done)  # the worker saves the row first, and completes the job after
+            wait_until(related)
+            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs ORDER BY id").fetchall()
 
-    assert jobs == [("pull_request", 5, "d-1")]  # the webhook made the job, not the test
+    # The webhook made the first job, not the test. The first job added the second one.
+    assert jobs == [("pull_request", 5, "d-1"), ("related", 5, None)]
 
 
 @needs_postgres

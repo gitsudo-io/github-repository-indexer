@@ -3,12 +3,19 @@
 import asyncio
 
 import pytest
-from fakes import FakeReranker, HashEmbedder, InMemorySearchBackend, SearchDocument
+from fakes import (
+    FakeReranker,
+    HashEmbedder,
+    InMemoryRelatedPullRequestsStore,
+    InMemorySearchBackend,
+    SearchDocument,
+)
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from indexer.app import create_app
 from indexer.config import Settings
+from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
 from indexer.services.find_related_pull_requests import FindRelatedPullRequests
 
 EMBEDDER = HashEmbedder(64)
@@ -83,3 +90,74 @@ def test_it_says_503_when_there_is_no_database() -> None:
 
     with TestClient(app) as client:
         assert client.get("/find-related/a/b/1").status_code == 503
+
+
+# ---- the stored lists ----
+
+
+def cached_client() -> tuple[TestClient, FindRelatedPullRequests, InMemorySearchBackend]:
+    backend = InMemorySearchBackend(
+        [
+            document(1, "Retry the webhook handler"),
+            document(2, "Add retry to the webhook handler", state="closed"),
+            document(3, "Retry the webhook", repository="gitsudo-io/other"),
+            document(4, "Update the build image"),
+        ]
+    )
+    store = InMemoryRelatedPullRequestsStore()
+    service = FindRelatedPullRequests(backend, FakeReranker(), store)
+    app = create_app(
+        Settings(github_webhook_secret=SecretStr("s"), database_url=None),
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
+        find_related=service,
+    )
+    return TestClient(app), service, backend
+
+
+def compute(service: FindRelatedPullRequests, backend: InMemorySearchBackend, key: int) -> None:
+    job = ComputeRelatedPullRequests(backend, service._store, service)  # pyright: ignore[reportArgumentType]
+    asyncio.run(job.compute(key))
+
+
+def test_before_the_job_the_answer_is_computed_now() -> None:
+    client, _, _ = cached_client()
+
+    response = client.get("/find-related/gitsudo-io/indexer/1")
+
+    assert response.status_code == 200
+    assert response.json()["cached"] is False
+
+
+def test_after_the_job_the_default_request_is_answered_from_the_stored_list() -> None:
+    client, service, backend = cached_client()
+    compute(service, backend, 1)
+
+    response = client.get("/find-related/gitsudo-io/indexer/1?limit=2")
+
+    assert response.json()["cached"] is True
+    assert numbers(response)[0] == 2
+    assert len(numbers(response)) <= 2
+    assert response.json()["results"][0]["rerank_score"] is not None
+
+
+def test_another_request_is_not_answered_from_the_stored_list() -> None:
+    client, service, backend = cached_client()
+    compute(service, backend, 1)
+
+    for query in (
+        "any_repository=true",
+        "state=open",
+        "rerank=false",
+        "candidates=5",
+        "limit=11",
+    ):
+        response = client.get(f"/find-related/gitsudo-io/indexer/1?{query}")
+        assert response.json()["cached"] is False, query
+
+
+def test_a_stored_list_of_an_old_text_is_not_used() -> None:
+    client, service, backend = cached_client()
+    compute(service, backend, 1)
+    backend.documents[0].title = "Something else"
+
+    assert client.get("/find-related/gitsudo-io/indexer/1").json()["cached"] is False

@@ -56,6 +56,9 @@ class RerankingSearchBackend:
     async def get(self, repository: str, number: int) -> SearchHit | None:
         return await self._backend.get(repository, number)
 
+    async def get_by_id(self, pull_request_id: int) -> SearchHit | None:
+        return await self._backend.get_by_id(pull_request_id)
+
     async def similar(
         self, pull_request_id: int, *, filters: SearchFilters, limit: int
     ) -> list[SearchHit]:

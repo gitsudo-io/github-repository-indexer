@@ -34,6 +34,10 @@ class SearchBackend(Protocol):
         """
         ...
 
+    async def get_by_id(self, pull_request_id: int) -> SearchHit | None:
+        """The same as `get`, with the ID of the pull request."""
+        ...
+
     async def similar(
         self, pull_request_id: int, *, filters: SearchFilters, limit: int
     ) -> list[SearchHit]:

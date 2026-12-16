@@ -2,18 +2,21 @@
 
 import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from typing import Any
 
 from fakes import (
     HashEmbedder,
     InMemoryDeliveryStore,
+    InMemoryJobQueue,
     InMemoryPullRequestProjection,
     InMemoryPullRequestSearchIndex,
 )
 from payloads import pr_payload
 
 from indexer.domain.delivery import Delivery
-from indexer.domain.job import PULL_REQUEST_JOB, Job
+from indexer.domain.job import PULL_REQUEST_JOB, RELATED_JOB, Job
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 
@@ -47,8 +50,9 @@ class Setup:
         self.projection = projection or InMemoryPullRequestProjection()
         self.index = InMemoryPullRequestSearchIndex(self.projection)
         self.embedder = SpyEmbedder()
+        self.queue = InMemoryJobQueue()
         self.use_case = ProcessPullRequestEvents(
-            self.store, self.projection, self.index, self.embedder
+            self.store, self.projection, self.index, self.embedder, self.queue
         )
         self._next_job = 0
 
@@ -67,6 +71,13 @@ class Setup:
 
     def process(self, *jobs: Job):
         return asyncio.run(self.use_case.process(jobs))
+
+    def related_jobs(self) -> list[int]:
+        """The keys of the `related` jobs that the use case added (and takes them out)."""
+        claimed = self.queue.claim(100, timedelta(minutes=1))
+        assert all(job.kind == RELATED_JOB for job in claimed)
+        self.queue.complete([job.id for job in claimed])
+        return sorted(job.key for job in claimed)
 
 
 def test_an_event_is_projected_and_embedded() -> None:
@@ -154,3 +165,81 @@ def test_a_missing_or_unreadable_event_is_done_because_a_new_try_would_not_help(
     assert set(result.done) == {unreadable.id, 50}
     assert result.failed == ()
     assert setup.embedder.calls == []
+
+
+def test_a_new_pull_request_gets_a_related_job() -> None:
+    setup = Setup()
+
+    setup.process(setup.job(pr_payload(pr_id=5, title="New"), "d-1"))
+
+    assert setup.related_jobs() == [5]
+
+
+def test_a_new_title_or_body_gets_a_related_job() -> None:
+    setup = Setup()
+    setup.process(setup.job(pr_payload(pr_id=5, title="Old"), "d-1"))
+    setup.related_jobs()
+
+    setup.process(
+        setup.job(pr_payload(pr_id=5, title="New", updated_at="2026-12-14T11:00:00Z"), "d-2")
+    )
+
+    assert setup.related_jobs() == [5]
+
+
+def test_an_event_that_does_not_change_the_text_gets_no_related_job() -> None:
+    setup = Setup()
+    setup.process(setup.job(pr_payload(pr_id=5, title="Same"), "d-1"))
+    setup.related_jobs()
+
+    # A later event with the same title and body: a label, a state, or a second delivery.
+    setup.process(
+        setup.job(pr_payload(pr_id=5, title="Same", updated_at="2026-12-14T11:00:00Z"), "d-2")
+    )
+    setup.process(setup.job(pr_payload(pr_id=5, title="Same"), "d-1"))
+
+    assert setup.related_jobs() == []
+
+
+def test_two_events_of_one_pull_request_get_one_related_job() -> None:
+    setup = Setup()
+    older = setup.job(pr_payload(pr_id=5, title="Old", updated_at="2026-12-14T10:00:00Z"), "d-1")
+    newer = setup.job(pr_payload(pr_id=5, title="New", updated_at="2026-12-14T11:00:00Z"), "d-2")
+
+    setup.process(newer, older)
+
+    assert setup.related_jobs() == [5]
+
+
+def test_a_pull_request_that_was_not_embedded_gets_no_related_job() -> None:
+    setup = Setup()
+    good = setup.job(pr_payload(pr_id=1, number=1, title="Good"), "d-1")
+    bad = setup.job(pr_payload(pr_id=2, number=2, title="BAD text"), "d-2")
+
+    setup.process(good, bad)
+
+    assert setup.related_jobs() == [1]
+
+
+class BrokenQueue(InMemoryJobQueue):
+    def enqueue(
+        self,
+        kind: str,
+        key: int,
+        *,
+        delivery_id: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> int:
+        raise RuntimeError("the database is down")
+
+
+def test_a_failed_related_job_does_not_fail_the_job_of_the_pull_request() -> None:
+    setup = Setup()
+    setup.use_case = ProcessPullRequestEvents(
+        setup.store, setup.projection, setup.index, setup.embedder, BrokenQueue()
+    )
+
+    result = setup.process(setup.job(pr_payload(pr_id=5, title="New"), "d-1"))
+
+    assert result.failed == ()
+    assert 5 in setup.index.indexed

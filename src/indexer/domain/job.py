@@ -9,6 +9,10 @@ from indexer.domain.delivery import Delivery
 PULL_REQUEST_JOB = "pull_request"
 """The kind of a job that projects and indexes a pull request. Its key is the pull request ID."""
 
+RELATED_JOB = "related"
+"""The kind of a job that computes the related pull requests of a pull request (its ID is the key).
+It runs after the pull request was indexed, and only when its title or body changed."""
+
 
 @dataclass(frozen=True, slots=True)
 class Job:

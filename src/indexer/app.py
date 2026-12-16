@@ -32,12 +32,15 @@ from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
+from indexer.adapters.outbound.related_pull_requests_store_postgres_adapter import (
+    RelatedPullRequestsStorePostgresAdapter,
+)
 from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK, RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import (
     SearchBackendPostgresAdapter,
 )
 from indexer.config import Settings, get_settings
-from indexer.domain.job import PULL_REQUEST_JOB
+from indexer.domain.job import PULL_REQUEST_JOB, RELATED_JOB
 from indexer.find_related import router as find_related_router
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
@@ -48,6 +51,7 @@ from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
 from indexer.ports.reranker import Reranker
 from indexer.search import router as search_router
+from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
 from indexer.services.find_related_pull_requests import FindRelatedPullRequests
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
@@ -156,16 +160,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.search = SearchPullRequests(
             backend, embedder, RerankingSearchBackend(backend, app.state.reranker)
         )
-    if app.state.find_related is None and pool is not None:
+    related_reranker: Reranker | None = app.state.related_reranker
+    if related_reranker is None and pool is not None:
         # This reranker has the task "related pull request", so it is not the one of the search.
+        # The route and the `related` jobs share it: it has a thread lock.
+        related_reranker = RerankerQwen3Adapter()
+    if app.state.find_related is None and pool is not None:
         app.state.find_related = FindRelatedPullRequests(
-            SearchBackendPostgresAdapter(pool), RerankerQwen3Adapter()
+            SearchBackendPostgresAdapter(pool),
+            related_reranker,
+            RelatedPullRequestsStorePostgresAdapter(pool),
         )
     queue_pool: ConnectionPool | None = None
     if app.state.job_runner is None and pool is not None:
         assert embedder is not None  # Set above: there is a pool.
         queue_pool = make_queue_pool(settings)
-        app.state.job_runner = make_job_runner(settings, queue_pool, embedder)
+        assert related_reranker is not None
+        app.state.job_runner = make_job_runner(settings, queue_pool, embedder, related_reranker)
     runner: JobRunner | None = app.state.job_runner
     if runner is not None and not isinstance(app.state.delivery_store, DeliveryStoreWithJobs):
         raise JobsNeedAJobStoreError(
@@ -215,20 +226,25 @@ def make_queue_pool(settings: Settings) -> ConnectionPool:
 
 
 def make_job_runner(
-    settings: Settings, queue_pool: ConnectionPool, embedder: Embedder
+    settings: Settings, queue_pool: ConnectionPool, embedder: Embedder, reranker: Reranker
 ) -> JobRunnerPykkaAdapter:
     """Make the runner that does the jobs of the queue (see ADR 0007 to ADR 0009).
 
     Each worker thread makes its own handler, with its own async pool, in its own event loop.
-    All the workers share the one embedder: it has a thread lock.
+    All the workers share the one embedder and the one reranker: they have a thread lock.
+    There are two kinds of job: `pull_request` (project and index the pull request, and add a
+    `related` job when its text is new or changed) and `related` (its related pull requests).
     """
     assert settings.database_url is not None
     url = settings.database_url.get_secret_value()
+    queue = JobQueuePostgresAdapter(queue_pool)
 
     @asynccontextmanager
     async def make_handlers() -> AsyncGenerator[JobHandlers]:
         pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False, min_size=1, max_size=2)
         await pool.open()
+        backend = SearchBackendPostgresAdapter(pool)
+        store = RelatedPullRequestsStorePostgresAdapter(pool)
         try:
             yield {
                 PULL_REQUEST_JOB: ProcessPullRequestEvents(
@@ -236,13 +252,17 @@ def make_job_runner(
                     PullRequestProjectionPostgresAdapter(pool),
                     PullRequestSearchIndexPostgresAdapter(pool),
                     embedder,
-                )
+                    queue,
+                ),
+                RELATED_JOB: ComputeRelatedPullRequests(
+                    backend, store, FindRelatedPullRequests(backend, reranker)
+                ),
             }
         finally:
             await pool.close()
 
     return JobRunnerPykkaAdapter(
-        JobQueuePostgresAdapter(queue_pool),
+        queue,
         make_handlers,
         JobRunnerSettings(
             workers=settings.job_workers,
@@ -280,6 +300,7 @@ def create_app(
     search: SearchPullRequests | None = None,
     reranker: Reranker | None = None,
     find_related: FindRelatedPullRequests | None = None,
+    related_reranker: Reranker | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.
 
@@ -300,6 +321,9 @@ def create_app(
     `find_related` is the use case behind `/find-related`. The default uses Postgres and the Qwen3
     reranker with the task "judge whether this other pull request is related" (it needs the pool).
 
+    `related_reranker` is the one that the default `find_related` and the `related` jobs share;
+    the default is the Qwen3 adapter.
+
     `readiness_checks` maps a dependency name to an async check. `/readyz` runs them all.
     When `INDEXER_DATABASE_URL` is set, a `postgres` check is added. Qdrant comes later.
     """
@@ -313,6 +337,7 @@ def create_app(
     app.state.reranker = reranker
     app.state.search = search  # None: `lifespan` makes a default one
     app.state.find_related = find_related  # None: `lifespan` makes a default one
+    app.state.related_reranker = related_reranker
     app.state.readiness_checks = dict(readiness_checks or {})
     if app.state.database_pool is not None:
         app.state.readiness_checks.setdefault(
