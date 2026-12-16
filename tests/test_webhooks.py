@@ -2,13 +2,16 @@ import json
 from pathlib import Path
 
 import pytest
-from fakes import InMemoryDeliveryStore
+from fakes import InMemoryDeliveryStore, RecordingRunner
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
 
 from indexer.adapters.outbound.delivery_store_filesystem_adapter import (
     DeliveryStoreFileSystemAdapter,
+)
+from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
+    DeliveryStoreWithCopiesAdapter,
 )
 from indexer.app import MissingWebhookSecretError, create_app
 from indexer.config import Settings
@@ -27,8 +30,13 @@ ISSUE = {"action": "opened", "issue": {"number": 7}, "repository": {"full_name":
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
     settings = Settings(github_webhook_secret=SecretStr(SECRET))
-    store = DeliveryStoreFileSystemAdapter(tmp_path)  # these tests look at the files
-    return TestClient(create_app(settings=settings, delivery_store=store))
+    # These tests look at the files. The service needs a store that can save a job too.
+    store = DeliveryStoreWithCopiesAdapter(
+        InMemoryDeliveryStore(), [DeliveryStoreFileSystemAdapter(tmp_path)]
+    )
+    return TestClient(
+        create_app(settings=settings, delivery_store=store, job_runner=RecordingRunner())
+    )
 
 
 def post(
@@ -254,7 +262,9 @@ def test_delivery_goes_to_the_delivery_store_port() -> None:
     """The endpoint talks to the `DeliveryStore` port. It needs no files and no adapter."""
     store = InMemoryDeliveryStore()
     settings = Settings(github_webhook_secret=SecretStr(SECRET))
-    client = TestClient(create_app(settings=settings, delivery_store=store))
+    client = TestClient(
+        create_app(settings=settings, delivery_store=store, job_runner=RecordingRunner())
+    )
 
     assert post(client, STAR, "star").status_code == 202
 

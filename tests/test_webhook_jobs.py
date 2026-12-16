@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from payloads import pr_payload
 from pydantic import SecretStr
 
-from indexer.app import JobsNeedAJobStoreError, create_app
+from indexer.app import JobsNeedAJobStoreError, MissingDatabaseUrlError, create_app
 from indexer.config import Settings
 from indexer.domain.delivery import Delivery
 from indexer.domain.job import PULL_REQUEST_JOB, job_for
@@ -77,17 +77,14 @@ def test_another_event_is_saved_and_gets_no_job(setup: Setup) -> None:
     assert setup.runner.calls == ["start", "stop"]
 
 
-def test_without_a_runner_the_event_is_only_saved() -> None:
-    store = InMemoryDeliveryStore()
+def test_the_service_does_not_start_without_a_job_runner_or_a_database() -> None:
     app = create_app(
-        settings=Settings(github_webhook_secret=SecretStr(SECRET)), delivery_store=store
+        settings=Settings(github_webhook_secret=SecretStr(SECRET)),
+        delivery_store=InMemoryDeliveryStore(),
     )
 
-    with TestClient(app) as client:
-        post(client, pr_payload(pr_id=5))
-
-    assert len(store.deliveries) == 1
-    assert store.job_keys == []
+    with pytest.raises(MissingDatabaseUrlError, match="job_runner"), TestClient(app):
+        pass
 
 
 def test_the_job_of_a_pull_request_event_has_the_id_of_the_pull_request() -> None:
