@@ -1,6 +1,6 @@
 # 0011. Related pull requests are computed in a job, when the title or the body changes
 
-- Status: Accepted
+- Status: Superseded by [0014](0014-related-lists-cover-both-kinds-and-are-refreshed.md)
 - Date: 2026-12-15
 
 ## Context

@@ -125,17 +125,18 @@ def test_an_issue_webhook_is_projected_and_embedded_by_the_job_of_the_service(
                 return conn.execute("SELECT count(*) FROM issue_search").fetchone() == (1,)
 
             def jobs_done() -> bool:
-                return conn.execute("SELECT status FROM jobs").fetchall() == [("done",)]
+                statuses = conn.execute("SELECT status FROM jobs").fetchall()
+                return statuses == [("done",), ("done",)]
 
             wait_until(indexed)
             wait_until(jobs_done)
-            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs").fetchall()
+            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs ORDER BY id").fetchall()
             title = conn.execute("SELECT title FROM issues WHERE id = 8").fetchone()
             labels = conn.execute("SELECT count(*) FROM issue_labels").fetchone()
             pull_requests = conn.execute("SELECT count(*) FROM pull_request_search").fetchone()
 
-    # An issue job adds no `related` job, and no pull request row is made.
-    assert jobs == [("issue", 8, "d-1")]
+    # The issue job adds an `issue_related` job, and no pull request row is made.
+    assert jobs == [("issue", 8, "d-1"), ("issue_related", 8, None)]
     assert title == ("The parser fails on tabs",)
     assert labels == (1,)
     assert pull_requests == (0,)
@@ -174,3 +175,44 @@ def test_an_event_and_its_job_are_saved_in_one_transaction(database_url: str) ->
 
     with psycopg.connect(database_url) as conn:
         assert conn.execute("SELECT count(*) FROM webhook_events").fetchone() == (0,)
+
+
+@needs_postgres
+def test_a_later_pull_request_shows_in_the_stored_list_of_the_issue(database_url: str) -> None:
+    app = create_app(
+        settings=settings_for(database_url),
+        embedder=HashEmbedder(1024),
+        related_reranker=FakeReranker(),
+    )
+    deliveries = [
+        ("issues", "d-1", issue_payload(issue_id=8, number=4, title="The parser fails on tabs")),
+        ("pull_request", "d-2", pr_payload(pr_id=5, number=6, title="Fix the parser for tabs")),
+    ]
+
+    with TestClient(app) as client, psycopg.connect(database_url, autocommit=True) as conn:
+
+        def all_done() -> bool:
+            rows = conn.execute("SELECT status FROM jobs").fetchall()
+            return bool(rows) and all(row == ("done",) for row in rows)
+
+        for event, delivery_id, payload in deliveries:
+            body = json.dumps(payload).encode()
+            headers = {
+                "Content-Type": "application/json",
+                "X-GitHub-Event": event,
+                "X-GitHub-Delivery": delivery_id,
+                "X-GitHub-Hook-Installation-Target-ID": "10",
+                "X-Hub-Signature-256": sign(SECRET.encode(), body),
+            }
+            response = client.post("/webhooks/github", content=body, headers=headers)
+            assert response.status_code == 202
+            wait_until(all_done)
+
+        # The refresh job is added before the job that adds it is done.
+        wait_until(all_done)
+        response = client.get("/find-related/gitsudo-io/indexer/4")
+
+    assert response.json()["cached"] is True
+    assert [(hit["kind"], hit["number"]) for hit in response.json()["results"]] == [
+        ("pull_request", 6)
+    ]

@@ -38,15 +38,21 @@ from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
-from indexer.adapters.outbound.related_pull_requests_store_postgres_adapter import (
-    RelatedPullRequestsStorePostgresAdapter,
+from indexer.adapters.outbound.related_items_store_postgres_adapter import (
+    RelatedItemsStorePostgresAdapter,
 )
 from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK, RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import (
     SearchBackendPostgresAdapter,
 )
 from indexer.config import Settings, get_settings
-from indexer.domain.job import ISSUE_JOB, PULL_REQUEST_JOB, RELATED_JOB
+from indexer.domain.job import (
+    ISSUE_JOB,
+    ISSUE_RELATED_JOB,
+    PULL_REQUEST_JOB,
+    RELATED_JOB,
+)
+from indexer.domain.search import ItemKind
 from indexer.find_related import router as find_related_router
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
@@ -57,8 +63,8 @@ from indexer.ports.job_handler import JobHandlers
 from indexer.ports.job_runner import JobRunner, JobRunnerSettings
 from indexer.ports.reranker import Reranker
 from indexer.search import router as search_router
-from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
-from indexer.services.find_related_pull_requests import FindRelatedPullRequests
+from indexer.services.compute_related_items import ComputeRelatedItems
+from indexer.services.find_related_items import FindRelatedItems
 from indexer.services.process_issue_events import ProcessIssueEvents
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
@@ -169,14 +175,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         )
     related_reranker: Reranker | None = app.state.related_reranker
     if related_reranker is None and pool is not None:
-        # This reranker has the task "related pull request", so it is not the one of the search.
+        # This reranker has the task "related item", so it is not the one of the search.
         # The route and the `related` jobs share it: it has a thread lock.
         related_reranker = RerankerQwen3Adapter()
     if app.state.find_related is None and pool is not None:
-        app.state.find_related = FindRelatedPullRequests(
+        app.state.find_related = FindRelatedItems(
             SearchBackendPostgresAdapter(pool),
             related_reranker,
-            RelatedPullRequestsStorePostgresAdapter(pool),
+            RelatedItemsStorePostgresAdapter(pool),
         )
     queue_pool: ConnectionPool | None = None
     runner: JobRunner | None = app.state.job_runner
@@ -244,9 +250,9 @@ def make_job_runner(
 
     Each worker thread makes its own handler, with its own async pool, in its own event loop.
     All the workers share the one embedder and the one reranker: they have a thread lock.
-    There are three kinds of job: `pull_request` (project and index the pull request, and add a
-    `related` job when its text is new or changed), `issue` (project and index the issue) and
-    `related` (the related pull requests).
+    There are four kinds of job: `pull_request` and `issue` (project and index the item, and add a
+    related job when its text is new or changed), and `related` and `issue_related` (the related
+    items of a pull request and of an issue).
     """
     assert settings.database_url is not None
     url = settings.database_url.get_secret_value()
@@ -257,7 +263,8 @@ def make_job_runner(
         pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False, min_size=1, max_size=2)
         await pool.open()
         backend = SearchBackendPostgresAdapter(pool)
-        store = RelatedPullRequestsStorePostgresAdapter(pool)
+        store = RelatedItemsStorePostgresAdapter(pool)
+        finder = FindRelatedItems(backend, reranker)
         try:
             yield {
                 PULL_REQUEST_JOB: ProcessPullRequestEvents(
@@ -272,9 +279,13 @@ def make_job_runner(
                     IssueProjectionPostgresAdapter(pool),
                     IssueSearchIndexPostgresAdapter(pool),
                     embedder,
+                    queue,
                 ),
-                RELATED_JOB: ComputeRelatedPullRequests(
-                    backend, store, FindRelatedPullRequests(backend, reranker)
+                RELATED_JOB: ComputeRelatedItems(
+                    ItemKind.PULL_REQUEST, backend, store, finder, queue
+                ),
+                ISSUE_RELATED_JOB: ComputeRelatedItems(
+                    ItemKind.ISSUE, backend, store, finder, queue
                 ),
             }
         finally:
@@ -318,7 +329,7 @@ def create_app(
     embedder: Embedder | None = None,
     search: SearchItems | None = None,
     reranker: Reranker | None = None,
-    find_related: FindRelatedPullRequests | None = None,
+    find_related: FindRelatedItems | None = None,
     related_reranker: Reranker | None = None,
 ) -> FastAPI:
     """Build the application. This is the composition root: it picks the adapters.

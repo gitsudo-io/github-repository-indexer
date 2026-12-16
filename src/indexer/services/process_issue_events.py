@@ -1,5 +1,6 @@
 """The use case that a worker runs for a batch of issue jobs: project the events, then index."""
 
+import asyncio
 import json
 import logging
 from collections import defaultdict
@@ -10,11 +11,12 @@ from indexer.domain.issue_snapshot import (
     IssueSnapshot,
     parse_issue_event,
 )
-from indexer.domain.job import BatchResult, Job
+from indexer.domain.job import ISSUE_RELATED_JOB, BatchResult, Job
 from indexer.ports.delivery_reader import DeliveryReader
 from indexer.ports.embedder import Embedder
 from indexer.ports.issue_projection import IssueProjection
 from indexer.ports.issue_search_index import IssueSearchIndex
+from indexer.ports.job_queue import JobQueue
 
 logger = logging.getLogger("indexer.worker")
 
@@ -32,7 +34,9 @@ class ProcessIssueEvents:
     is down) is in `failed`, so the worker can release it. If the embedding of the batch fails,
     each issue is tried alone, so one bad text does not stop the others.
 
-    It adds no `related` job: the related issues come later.
+    With a `queue`, an issue that was embedded gets a job `issue_related`, as a pull request gets a
+    job `related`. If the job cannot be added, the error is logged, and
+    `scripts/compute-related.py` makes the list.
     """
 
     def __init__(
@@ -41,11 +45,13 @@ class ProcessIssueEvents:
         projection: IssueProjection,
         index: IssueSearchIndex,
         embedder: Embedder,
+        queue: JobQueue | None = None,
     ) -> None:
         self._deliveries = deliveries
         self._projection = projection
         self._index = index
         self._embedder = embedder
+        self._queue = queue
 
     async def process(self, jobs: Sequence[Job]) -> BatchResult:
         by_key: dict[int, list[Job]] = defaultdict(list)
@@ -63,16 +69,19 @@ class ProcessIssueEvents:
             else:
                 projected.append(key)
 
+        embedded: list[int] = []
         try:
-            await self._embed(projected)
+            embedded = await self._embed(projected)
         except Exception:
             logger.exception("The embedding of the batch failed. Trying each issue alone.")
             for key in projected:
                 try:
-                    await self._embed([key])
+                    embedded.extend(await self._embed([key]))
                 except Exception:
                     logger.exception("Issue %s: the embedding failed", key)
                     failed_keys.add(key)
+
+        await self._enqueue_related(embedded)
 
         done = tuple(job.id for job in jobs if job.key not in failed_keys)
         failed = tuple(job.id for job in jobs if job.key in failed_keys)
@@ -104,12 +113,24 @@ class ProcessIssueEvents:
             logger.warning("Job %s: cannot read delivery %s: %s", job.id, job.delivery_id, error)
             return None
 
-    async def _embed(self, issue_ids: Sequence[int]) -> None:
-        """Embed the issues whose text is new or changed."""
+    async def _embed(self, issue_ids: Sequence[int]) -> list[int]:
+        """Embed the issues whose text is new or changed. Give their IDs."""
         if not issue_ids:
-            return
+            return []
         items = await self._index.stale_for(issue_ids)
         if not items:
-            return
+            return []
         vectors = await self._embedder.embed_documents([item.text for item in items])
         await self._index.save(items, vectors)
+        return [item.issue_id for item in items]
+
+    async def _enqueue_related(self, issue_ids: Sequence[int]) -> None:
+        queue = self._queue
+        if queue is None:
+            return
+        for issue_id in issue_ids:
+            try:
+                # The queue is synchronous (it is made for the worker threads).
+                await asyncio.to_thread(queue.enqueue, ISSUE_RELATED_JOB, issue_id)
+            except Exception:
+                logger.exception("Issue %s: cannot add the related job", issue_id)

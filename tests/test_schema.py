@@ -327,6 +327,18 @@ def test_pull_request_related_items_has_the_expected_columns(conn: psycopg.Conne
     }
 
 
+def test_related_items_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "related_items") == {
+        "source_kind": ("text", "NO"),
+        "source_id": ("bigint", "NO"),
+        "rank": ("integer", "NO"),
+        "related_kind": ("text", "NO"),
+        "related_id": ("bigint", "NO"),
+        "score": ("double precision", "NO"),
+        "rerank_score": ("double precision", "YES"),
+    }
+
+
 # ---- issues (migration 0008) ----
 
 
@@ -477,6 +489,8 @@ def test_issue_search_has_the_expected_columns(conn: psycopg.Connection) -> None
         "content_hash": ("text", "NO"),
         "embedding": ("USER-DEFINED", "YES"),
         "indexed_at": ("timestamp with time zone", "NO"),
+        "related_content_hash": ("text", "YES"),
+        "related_computed_at": ("timestamp with time zone", "YES"),
     }
 
 

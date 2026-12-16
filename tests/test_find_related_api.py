@@ -7,7 +7,7 @@ from fakes import (
     FakeReranker,
     HashEmbedder,
     InMemoryDeliveryStore,
-    InMemoryRelatedPullRequestsStore,
+    InMemoryRelatedItemsStore,
     InMemorySearchBackend,
     RecordingRunner,
     SearchDocument,
@@ -17,8 +17,9 @@ from pydantic import SecretStr
 
 from indexer.app import create_app
 from indexer.config import Settings
-from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
-from indexer.services.find_related_pull_requests import FindRelatedPullRequests
+from indexer.domain.search import ItemKind
+from indexer.services.compute_related_items import ComputeRelatedItems
+from indexer.services.find_related_items import FindRelatedItems
 
 EMBEDDER = HashEmbedder(64)
 
@@ -43,7 +44,7 @@ def client() -> TestClient:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
         delivery_store=object(),  # pyright: ignore[reportArgumentType]
-        find_related=FindRelatedPullRequests(backend, FakeReranker()),
+        find_related=FindRelatedItems(backend, FakeReranker()),
     )
     return TestClient(app)
 
@@ -98,7 +99,7 @@ def test_it_says_503_when_there_is_no_database() -> None:
 # ---- the stored lists ----
 
 
-def cached_client() -> tuple[TestClient, FindRelatedPullRequests, InMemorySearchBackend]:
+def cached_client() -> tuple[TestClient, FindRelatedItems, InMemorySearchBackend]:
     backend = InMemorySearchBackend(
         [
             document(1, "Retry the webhook handler"),
@@ -107,8 +108,8 @@ def cached_client() -> tuple[TestClient, FindRelatedPullRequests, InMemorySearch
             document(4, "Update the build image"),
         ]
     )
-    store = InMemoryRelatedPullRequestsStore()
-    service = FindRelatedPullRequests(backend, FakeReranker(), store)
+    store = InMemoryRelatedItemsStore()
+    service = FindRelatedItems(backend, FakeReranker(), store)
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
         delivery_store=object(),  # pyright: ignore[reportArgumentType]
@@ -117,8 +118,8 @@ def cached_client() -> tuple[TestClient, FindRelatedPullRequests, InMemorySearch
     return TestClient(app), service, backend
 
 
-def compute(service: FindRelatedPullRequests, backend: InMemorySearchBackend, key: int) -> None:
-    job = ComputeRelatedPullRequests(backend, service._store, service)  # pyright: ignore[reportArgumentType]
+def compute(service: FindRelatedItems, backend: InMemorySearchBackend, key: int) -> None:
+    job = ComputeRelatedItems(ItemKind.PULL_REQUEST, backend, service._store, service)  # pyright: ignore[reportArgumentType]
     asyncio.run(job.compute(key))
 
 
@@ -164,3 +165,21 @@ def test_a_stored_list_of_an_old_text_is_not_used() -> None:
     backend.documents[0].title = "Something else"
 
     assert client.get("/find-related/gitsudo-io/indexer/1").json()["cached"] is False
+
+
+def test_an_issue_is_a_source_and_kind_limits_the_results() -> None:
+    issue = document(5, "Retry the webhook")
+    issue.kind = ItemKind.ISSUE
+    backend = InMemorySearchBackend([document(1, "Retry the webhook handler"), issue])
+    app = create_app(
+        Settings(github_webhook_secret=SecretStr("s"), database_url=None),
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
+        find_related=FindRelatedItems(backend, FakeReranker()),
+    )
+    client = TestClient(app)
+
+    [hit] = client.get("/find-related/gitsudo-io/indexer/5").json()["results"]
+    assert (hit["kind"], hit["number"]) == ("pull_request", 1)
+    [hit] = client.get("/find-related/gitsudo-io/indexer/1").json()["results"]
+    assert hit["url"] == "https://github.com/gitsudo-io/indexer/issues/5"
+    assert numbers(client.get("/find-related/gitsudo-io/indexer/1?kind=pull_request")) == []

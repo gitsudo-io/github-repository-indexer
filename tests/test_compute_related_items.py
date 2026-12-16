@@ -1,22 +1,25 @@
-"""`ComputeRelatedPullRequests` and the stored lists, with fakes. No database, no model."""
+"""`ComputeRelatedItems` and the stored lists, with fakes. No database, no model."""
 
 import asyncio
 from collections.abc import Sequence
+from datetime import timedelta
 
 from fakes import (
     FakeReranker,
     HashEmbedder,
-    InMemoryRelatedPullRequestsStore,
+    InMemoryJobQueue,
+    InMemoryRelatedItemsStore,
     InMemorySearchBackend,
     SearchDocument,
 )
 
-from indexer.domain.job import RELATED_JOB, Job
+from indexer.domain.job import RELATED_JOB, RELATED_JOBS, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
-from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
-from indexer.services.find_related_pull_requests import (
+from indexer.domain.search import ItemKind
+from indexer.services.compute_related_items import ComputeRelatedItems
+from indexer.services.find_related_items import (
     CACHED_CANDIDATES,
-    FindRelatedPullRequests,
+    FindRelatedItems,
 )
 
 EMBEDDER = HashEmbedder(64)
@@ -48,16 +51,18 @@ class Setup:
             ]
         )
         self.reranker = RecordingReranker()
-        self.store = InMemoryRelatedPullRequestsStore()
-        self.finder = FindRelatedPullRequests(self.backend, self.reranker, self.store)
-        self.compute = ComputeRelatedPullRequests(self.backend, self.store, self.finder)
+        self.store = InMemoryRelatedItemsStore()
+        self.finder = FindRelatedItems(self.backend, self.reranker, self.store)
+        self.compute = ComputeRelatedItems(
+            ItemKind.PULL_REQUEST, self.backend, self.store, self.finder
+        )
 
     def run(self, *keys: int):
         jobs = [Job(i + 1, RELATED_JOB, key, None, None, 1) for i, key in enumerate(keys)]
         return asyncio.run(self.compute.process(jobs))
 
     def stored(self, key: int):
-        return asyncio.run(self.store.get(key))
+        return asyncio.run(self.store.get(ItemKind.PULL_REQUEST, key))
 
 
 def test_a_job_stores_the_reranked_list_of_the_same_repository() -> None:
@@ -159,6 +164,85 @@ def test_cached_is_none_before_the_job_and_after_the_text_changed() -> None:
 
 
 def test_cached_is_none_without_a_store() -> None:
-    finder = FindRelatedPullRequests(Setup().backend, FakeReranker())
+    finder = FindRelatedItems(Setup().backend, FakeReranker())
 
     assert asyncio.run(finder.cached("a/one", 1, limit=5)) is None
+
+
+# ---- refresh jobs: a change of one item reaches the lists of others ----
+
+ISSUE = ItemKind.ISSUE
+PR = ItemKind.PULL_REQUEST
+
+
+def issue(id_: int, title: str) -> SearchDocument:
+    [vector] = asyncio.run(EMBEDDER.embed_documents([title]))
+    return SearchDocument(id_, 100 + id_, title, "Retries it", "open", "a/one", (), vector, ISSUE)
+
+
+class Both:
+    """The handlers of both kinds, with one queue for the refresh jobs."""
+
+    def __init__(self) -> None:
+        self.backend = InMemorySearchBackend([issue(1, "Retry the webhook handler")])
+        self.store = InMemoryRelatedItemsStore()
+        self.queue = InMemoryJobQueue()
+        finder = FindRelatedItems(self.backend, FakeReranker(), self.store)
+        self.handlers = {
+            kind: ComputeRelatedItems(kind, self.backend, self.store, finder, self.queue)
+            for kind in ItemKind
+        }
+
+    def own_job(self, kind: ItemKind, key: int) -> None:
+        job = Job(1, RELATED_JOBS[kind], key, None, None, 1)
+        assert asyncio.run(self.handlers[kind].process([job])).failed == ()
+
+    def run_queue(self) -> list[tuple[str, int]]:
+        ran = []
+        while jobs := self.queue.claim(100, timedelta(minutes=1)):
+            for job in jobs:
+                kind = next(k for k, name in RELATED_JOBS.items() if name == job.kind)
+                assert job.payload == {"refresh": True}
+                assert asyncio.run(self.handlers[kind].process([job])).failed == ()
+                ran.append((job.kind, job.key))
+            self.queue.complete([job.id for job in jobs])
+        return ran
+
+    def related(self, kind: ItemKind, key: int) -> list[tuple[ItemKind, int]]:
+        stored = asyncio.run(self.store.get(kind, key))
+        assert stored is not None
+        return [(hit.kind, hit.id) for hit in stored.hits]
+
+
+def test_a_later_pull_request_reaches_the_list_of_its_issue() -> None:
+    both = Both()
+    both.own_job(ISSUE, 1)
+    assert both.related(ISSUE, 1) == []
+
+    both.backend.documents.append(doc(2, "Retry the webhook handler when the save fails"))
+    both.own_job(PR, 2)
+
+    assert both.related(PR, 2) == [(ISSUE, 1)]
+    assert both.run_queue() == [("issue_related", 1)]  # and the refresh adds no more jobs
+    assert both.related(ISSUE, 1) == [(PR, 2)]
+
+
+def test_a_second_job_for_the_same_text_adds_no_refresh_job() -> None:
+    both = Both()
+    both.backend.documents.append(doc(2, "Retry the webhook handler"))
+    both.own_job(PR, 2)
+    both.run_queue()
+
+    both.own_job(PR, 2)
+
+    assert both.run_queue() == []
+
+
+def test_a_refresh_leaves_an_item_without_a_current_list_to_its_own_job() -> None:
+    both = Both()
+    both.backend.documents.append(doc(2, "Retry the webhook handler"))
+
+    both.own_job(PR, 2)  # the issue has no list yet
+    both.run_queue()
+
+    assert asyncio.run(both.store.get(ISSUE, 1)) is None

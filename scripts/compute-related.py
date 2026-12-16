@@ -1,19 +1,17 @@
-"""Compute the related pull requests of the pull requests that have no list, or an old one.
+"""Compute the related items of the issues and pull requests that have no list, or an old one.
 
 Usage: uv run --extra embedding scripts/compute-related.py [--rebuild]
 
-The service computes the list of a pull request in a job (the kind `related`) when its title or
-body changes. This script does the same for the pull requests that have no list yet (for example
-the ones that were indexed before migration 0007), and repairs a list that a job did not make. A
-pull request has an old list when the hash of its list is not the hash of its current title and
-body. So you can run the script again at any time: when everything is current, it does nothing.
+The service computes the list of an item in a job when its title or body changes, and again when
+a related item changes. This script makes the lists that are missing (for example the ones from
+before migration 0011) or were computed from an old title or body, and so repairs a list that a
+job did not make. You can run it again at any time: when everything is current, it does nothing.
 
 With `--rebuild`, the script deletes all the lists first, and computes every list again (for
-example, after you change the embedding model or the reranker). The lists of the other pull
-requests do not change when one pull request changes, so a rebuild is also how you refresh them.
+example, after you change the embedding model or the reranker).
 
-The reranker takes about 4 seconds for each pull request (20 candidates), and the first run loads
-the model (Qwen3-Reranker-0.6B), and can download it. The script reads the database URL from
+The reranker takes about 4 seconds for each item (20 candidates), and the first run loads the
+model (Qwen3-Reranker-0.6B), and can download it. The script reads the database URL from
 INDEXER_DATABASE_URL.
 
 Exit code: 0 when all the lists are current, 1 when a list failed or on an error, 2 when the
@@ -29,24 +27,25 @@ from collections.abc import Callable
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
-from indexer.adapters.outbound.related_pull_requests_store_postgres_adapter import (
-    RelatedPullRequestsStorePostgresAdapter,
+from indexer.adapters.outbound.related_items_store_postgres_adapter import (
+    RelatedItemsStorePostgresAdapter,
 )
 from indexer.adapters.outbound.reranker_qwen3_adapter import RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
-from indexer.ports.related_pull_requests_store import RelatedPullRequestsStore
+from indexer.domain.search import ItemKind
+from indexer.ports.related_items_store import RelatedItemsStore
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
-from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
-from indexer.services.find_related_pull_requests import FindRelatedPullRequests
+from indexer.services.compute_related_items import ComputeRelatedItems
+from indexer.services.find_related_items import FindRelatedItems
 
 ALL = 1_000_000
-"""More than the number of pull requests: the script reads the list of IDs once."""
+"""More than the number of items: the script reads the list of them once."""
 
 
 async def compute_all(
     backend: SearchBackend,
-    store: RelatedPullRequestsStore,
+    store: RelatedItemsStore,
     reranker: Reranker,
     *,
     rebuild: bool = False,
@@ -55,20 +54,20 @@ async def compute_all(
     """Compute the missing lists. Give the number of lists that were made and that failed."""
     if rebuild:
         await store.clear()
-    job = ComputeRelatedPullRequests(
-        backend, store, FindRelatedPullRequests(backend, reranker, store)
-    )
+    finder = FindRelatedItems(backend, reranker, store)
+    # No queue: the script computes every list that is old, so it adds no refresh jobs.
+    jobs = {kind: ComputeRelatedItems(kind, backend, store, finder) for kind in ItemKind}
     made = failed = 0
-    ids = await store.pending(ALL)
-    for number, pull_request_id in enumerate(ids, start=1):
+    items = await store.pending(ALL)
+    for number, (kind, item_id) in enumerate(items, start=1):
         try:
-            await job.compute(pull_request_id)
-        except Exception as error:  # one bad pull request must not stop the others
-            write(f"error: pull request {pull_request_id}: {error}")
+            await jobs[kind].compute(item_id)
+        except Exception as error:  # one bad item must not stop the others
+            write(f"error: {kind} {item_id}: {error}")
             failed += 1
         else:
             made += 1
-            write(f"[{number}/{len(ids)}] pull request {pull_request_id}")
+            write(f"[{number}/{len(items)}] {kind} {item_id}")
     return made, failed
 
 
@@ -78,7 +77,7 @@ async def run(url: str, *, rebuild: bool) -> tuple[int, int]:
         await pool.open()
         return await compute_all(
             SearchBackendPostgresAdapter(pool),
-            RelatedPullRequestsStorePostgresAdapter(pool),
+            RelatedItemsStorePostgresAdapter(pool),
             RerankerQwen3Adapter(),
             rebuild=rebuild,
         )

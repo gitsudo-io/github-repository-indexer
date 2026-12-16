@@ -212,7 +212,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `scripts/index-issues.py` | Embeds the issues and fills `issue_search`. See section 10.3 |
-| `scripts/compute-related.py` | Computes the related pull requests that are missing or old. See section 10.10 |
+| `scripts/compute-related.py` | Computes the related lists that are missing or old. See section 10.10 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
@@ -667,7 +667,7 @@ Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --e
 
 - The webhook saves each `pull_request` event and each `issues` event, with one job, in one transaction, and answers `202`. The request does not project: the job does.
 - A dispatcher claims the jobs after the debounce time, and gives each pull request to a worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
-- There are three kinds of job: `pull_request`, `issue` and `related`. An `issue` job does the same as a `pull_request` job for an issue (project, then embed), and adds no `related` job. After the worker embedded a pull request, it adds a `related` job for it (section 10.10). It does this only when the title or the body is new or changed: a label, a state change or a second delivery of the same text embeds nothing and adds no job.
+- There are four kinds of job: `pull_request`, `issue`, `related` and `issue_related`. A `pull_request` or `issue` job projects the event, then embeds the item. If the title or the body is new or changed, it adds a related job for the item (section 10.10). A label, a state change or a second delivery of the same text embeds nothing and adds no job.
 - If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
 - `scripts/index-pull-requests.py` and `scripts/index-issues.py` are not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
 - To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
@@ -768,36 +768,39 @@ A reranker reads a query and a document together, and gives a score from 0 to 1.
 - The task asks if two pull requests are related. A plain search phrase against a title gets low scores, but the order is still useful. Use a pull request as the query for the best results.
 - The tests are in `tests/test_reranker.py`: one contract, run on `FakeReranker` always and on the real model with `uv run --extra embedding pytest -m slow tests/test_reranker.py`.
 
-### 10.10 Find the pull requests that are related to one pull request
+### 10.10 Find the issues and pull requests that are related to one of them
 
-`FindRelatedPullRequests` (stage 4.2 and 4.3) finds the pull requests that are like a given one. The route is `GET /find-related/{owner}/{repository}/{number}` (below). The script reads the database directly (the service does not need to run):
+`FindRelatedItems` finds the items that are like a given issue or pull request. The route is `GET /find-related/{owner}/{repository}/{number}` (below). The script reads the database directly (the service does not need to run):
 
 ```sh
 uv run --extra embedding scripts/find-related.py gitsudo-io/github-repository-indexer#28
-uv run --extra embedding scripts/find-related.py yaml-schema/yaml-schema#42 --limit 8 --any-repository
+uv run --extra embedding scripts/find-related.py yaml-schema/yaml-schema#29 --limit 8 --kind pull_request
 uv run scripts/find-related.py owner/name#7 --no-rerank   # search order only, no model
 ```
 
-- `SearchBackend.similar(pull_request_id)` gives the candidates. It uses the stored embedding of the pull request (no embedder), and the words of its title and body (a query with OR between the words). The two lists are fused with RRF. It never gives the pull request itself. `SearchBackend.get(repository, number)` finds the source.
-- The service reranks the best `--candidates` (50 by default) with the reranker. The reranker reads the title and the first 800 characters of the body of the source and of each candidate. The script prints the order of the search, and then the order of the reranker.
-- By default only the repository of the pull request is searched. `--any-repository` searches all the indexed repositories. `--state` limits the candidates to open or closed pull requests.
+- `SearchBackend.similar(kind, id)` gives the candidates. It uses the stored embedding of the source (no embedder), and the words of its title and body (a query with OR between the words). The two lists are fused with RRF. It never gives the source itself. `SearchBackend.get(repository, number)` finds the source: a number is an issue or a pull request.
+- The service reranks the best `--candidates` (50 by default in the script) with the reranker. The reranker reads the title and the first 800 characters of the body of the source and of each candidate. The script prints the order of the search, and then the order of the reranker.
+- By default only the repository of the source is searched, and both kinds. `--any-repository` searches all the indexed repositories. `--kind` and `--state` limit the candidates.
 - The time is about 0.1 second for the search. The reranker takes 10 to 20 seconds for 50 candidates on a laptop, and the first run also loads the model. Use fewer candidates (for example `--candidates 20`) when the speed matters.
 
 The route:
 
 ```sh
-curl 'localhost:8080/find-related/gitsudo-io/github-repository-indexer/28?limit=5'
+curl 'localhost:8080/find-related/yaml-schema/yaml-schema/29?limit=5'
+curl 'localhost:8080/find-related/yaml-schema/yaml-schema/29?kind=pull_request'
 curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true&rerank=false'
 ```
 
-- Query fields: `limit` (1 to 50, default 10), `candidates` (1 to 50, default 20: the number of candidates that the reranker reads), `state` (`open` or `closed`), `any_repository` (default false) and `rerank` (default true).
-- The answer has the same fields as `/search` (`score`, `rerank_score`, `url`, `snippet`). With `rerank`, the results are in the order of `rerank_score`. It takes a few seconds, and the first call loads the model (about 12 seconds in all on a laptop). With `rerank=false` it takes about 0.1 second.
-- 404 when the pull request is not indexed. 503 when the service has no database.
-- The route has its own reranker, with the task "related pull request". `/search` has another one, with the task "search query". So after a call to each, two models are in memory.
+- Query fields: `kind` (`all` by default, `pull_request` or `issue`), `limit` (1 to 50, default 10), `candidates` (1 to 50, default 20: the number of candidates that the reranker reads), `state` (`open` or `closed`), `any_repository` (default false) and `rerank` (default true).
+- The answer has the same fields as `/search` (`kind`, `score`, `rerank_score`, `url`, `snippet`). With `rerank`, the results are in the order of `rerank_score`. It takes a few seconds, and the first call loads the model (about 12 seconds in all on a laptop). With `rerank=false` it takes about 0.1 second.
+- 404 when the number is not indexed. 503 when the service has no database.
+- The route has its own reranker, with the task "related item". `/search` has another one, with the task "search query". So after a call to each, two models are in memory.
 
-#### The stored lists (stage 4.4, ADR 0011)
+#### The stored lists (ADR 0014)
 
-- When a pull request is new, or its title or body changed, a job of kind `related` computes its list (the default request: its repository, 20 candidates, reranked, the best 10) and stores it. The list has the hash of the text that it came from. The route uses the stored list for the default request only if that hash is the hash of the current text. The response has `cached: true` then. Any other request (`any_repository`, `state`, `rerank=false`, other `candidates`, `limit` over 10) is computed at once, with `cached: false`.
-- The tables: `pull_request_search.related_content_hash` and `related_computed_at` (the header), and `pull_request_related_items` (the IDs and scores). The title and the state are read from `pull_requests` each time. To see what is stored: `SELECT count(*) FROM pull_request_search WHERE related_content_hash IS NOT NULL;`
-- `uv run --extra embedding scripts/compute-related.py` computes the lists that are missing or old (for example, for pull requests that were indexed before migration `0007`). With `--rebuild` it deletes all the lists and computes them again. It takes about 4 seconds for each pull request.
-- The list of one pull request is not computed again when another pull request changes. Run the script with `--rebuild` to refresh all the lists.
+- The default request is: the repository of the source, both kinds, 20 candidates, reranked, the best 10. Its list is stored with the hash of the text of the source. The route uses the stored list only if that hash is the hash of the current text. The response has `cached: true` then. Any other request is computed at once, with `cached: false`.
+- When an item is new, or its title or body changed, a job computes its list: `related` for a pull request, `issue_related` for an issue.
+- That job then adds a refresh job for each item in the old and the new list. So a new pull request reaches the list of the issue that it fixes, if the issue is in the list of the pull request. A refresh job computes a current list again, and adds no more jobs.
+- One new item can cause about 10 to 20 refresh jobs, of about 4 seconds each.
+- The tables: `related_items`, and `related_content_hash` and `related_computed_at` in `pull_request_search` and `issue_search`. The titles and the states are read from `items_index` each time. To see what is stored: `SELECT source_kind, count(DISTINCT source_id) FROM related_items GROUP BY 1;` The table `pull_request_related_items` of migration `0007` is not used any more.
+- `uv run --extra embedding scripts/compute-related.py` computes the lists that are missing or old. With `--rebuild` it deletes all the lists and computes them again. It takes about 4 seconds for each item.

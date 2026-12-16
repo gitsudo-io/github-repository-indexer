@@ -19,7 +19,7 @@ from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
 from indexer.ports.job_handler import JobHandler
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
-from indexer.ports.related_pull_requests_store import StoredRelated
+from indexer.ports.related_items_store import StoredRelated
 
 
 class InMemoryDeliveryStore:
@@ -549,33 +549,33 @@ class InMemorySearchBackend:
         return {key: (score, rank) for rank, (score, key) in enumerate(positive, start=1)}
 
 
-class InMemoryRelatedPullRequestsStore:
-    """A `RelatedPullRequestsStore` in a dict. `indexed`: the IDs that have a search row."""
+class InMemoryRelatedItemsStore:
+    """A `RelatedItemsStore` in a dict. `indexed`: the items that have a search row."""
 
-    def __init__(self, indexed: set[int] | None = None) -> None:
+    def __init__(self, indexed: set[tuple[ItemKind, int]] | None = None) -> None:
         self.indexed = indexed
-        self.lists: dict[int, tuple[str, datetime, list[SearchHit]]] = {}
-        self.current: dict[int, str] = {}
-        """The hash of the current text of each pull request, for `pending`."""
+        self.lists: dict[tuple[ItemKind, int], tuple[str, datetime, list[SearchHit]]] = {}
+        self.current: dict[tuple[ItemKind, int], str] = {}
+        """The hash of the current text of each item, for `pending`."""
 
-    async def get(self, pull_request_id: int) -> StoredRelated | None:
-        if pull_request_id not in self.lists:
+    async def get(self, kind: ItemKind, item_id: int) -> StoredRelated | None:
+        if (kind, item_id) not in self.lists:
             return None
-        content_hash, computed_at, hits = self.lists[pull_request_id]
+        content_hash, computed_at, hits = self.lists[kind, item_id]
         return StoredRelated(content_hash, computed_at, list(hits))
 
     async def save(
-        self, pull_request_id: int, content_hash: str, hits: Sequence[SearchHit]
+        self, kind: ItemKind, item_id: int, content_hash: str, hits: Sequence[SearchHit]
     ) -> None:
-        if self.indexed is not None and pull_request_id not in self.indexed:
-            raise LookupError(f"Pull request {pull_request_id} is not indexed")
-        self.lists[pull_request_id] = (content_hash, datetime.now(UTC), list(hits))
+        if self.indexed is not None and (kind, item_id) not in self.indexed:
+            raise LookupError(f"The {kind} {item_id} is not indexed")
+        self.lists[kind, item_id] = (content_hash, datetime.now(UTC), list(hits))
 
-    async def pending(self, limit: int) -> list[int]:
+    async def pending(self, limit: int) -> list[tuple[ItemKind, int]]:
         return [
-            id_
-            for id_, current in sorted(self.current.items())
-            if id_ not in self.lists or self.lists[id_][0] != current
+            key
+            for key, current in sorted(self.current.items())
+            if key not in self.lists or self.lists[key][0] != current
         ][:limit]
 
     async def clear(self) -> None:

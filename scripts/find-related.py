@@ -29,10 +29,10 @@ from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.reranker_qwen3_adapter import RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
-from indexer.domain.search import SearchFilters, SearchHit
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
-from indexer.services.find_related_pull_requests import CANDIDATES, FindRelatedPullRequests
+from indexer.services.find_related_items import CANDIDATES, FindRelatedItems
 
 REFERENCE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
 
@@ -52,7 +52,7 @@ def reference(value: str) -> tuple[str, int]:
 
 
 def line(hit: SearchHit, score: float) -> str:
-    return f"  {score:.4f}  {hit.repository}#{hit.number} ({hit.state})  {hit.title}"
+    return f"  {score:.4f}  {hit.repository}#{hit.number} ({hit.kind}, {hit.state})  {hit.title}"
 
 
 async def run(
@@ -68,7 +68,7 @@ async def run(
     write: Callable[[str], object] = print,
 ) -> bool:
     """Print the results. Give False when the pull request is not indexed."""
-    service = FindRelatedPullRequests(backend, reranker)
+    service = FindRelatedItems(backend, reranker)
     started = time.perf_counter()
     found = await service.find(
         repository,
@@ -114,7 +114,9 @@ async def main_async(url: str, args: argparse.Namespace) -> bool:
             None if args.no_rerank else RerankerQwen3Adapter(),
             repository,
             number,
-            filters=SearchFilters(state=args.state),
+            filters=SearchFilters(
+                state=args.state, kind=None if args.kind == "all" else ItemKind(args.kind)
+            ),
             any_repository=args.any_repository,
             limit=args.limit,
             candidates=args.candidates,
@@ -127,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=positive_int, default=10)
     parser.add_argument("--candidates", type=positive_int, default=CANDIDATES)
     parser.add_argument("--state", choices=("open", "closed"))
+    parser.add_argument("--kind", choices=("all", *ItemKind), default="all", help="default: all")
     parser.add_argument("--any-repository", action="store_true")
     parser.add_argument("--no-rerank", action="store_true", help="print only the search order")
     args = parser.parse_args(argv)

@@ -334,6 +334,8 @@ flowchart LR
 | `EvaluateSearch`, `Variant` | Use case (runs the labelled queries on each variant) | `src/indexer/services/evaluate_search.py` |
 | `scripts/evaluate-search.py` | Composition root (a script) | `scripts/evaluate-search.py` |
 
+Related lists: `FindRelatedItems` and `ComputeRelatedItems` (`src/indexer/services/`), the port `RelatedItemsStore` and its Postgres adapter, the jobs `related` and `issue_related`, and the route `/find-related` (ADR 0014).
+
 A rebuild of `pull_requests` keeps the search rows, because embedding is slow. The rebuild writes the same pull requests again, and the checks of the foreign key wait until the end of its transaction. Run `scripts/index-pull-requests.py` after it, to index the pull requests whose title or body changed. Use `--rebuild` to make the whole table again.
 
 ## What is not here yet

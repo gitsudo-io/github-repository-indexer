@@ -1,4 +1,4 @@
-"""The contract of `RelatedPullRequestsStore`: the same tests run on the fake and on Postgres."""
+"""The contract of `RelatedItemsStore`: the same tests run on the fake and on Postgres."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator, Sequence
@@ -6,7 +6,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from fakes import InMemoryRelatedPullRequestsStore, SearchDocument
+from fakes import InMemoryRelatedItemsStore, SearchDocument
 from postgres_support import apply_migrations, fresh_database, needs_postgres
 from psycopg_pool import AsyncConnectionPool
 from test_search_backend import PostgresHarness, doc
@@ -14,12 +14,15 @@ from test_search_backend import PostgresHarness, doc
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
-from indexer.adapters.outbound.related_pull_requests_store_postgres_adapter import (
-    RelatedPullRequestsStorePostgresAdapter,
+from indexer.adapters.outbound.related_items_store_postgres_adapter import (
+    RelatedItemsStorePostgresAdapter,
 )
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.search import ItemKind, SearchHit
-from indexer.ports.related_pull_requests_store import RelatedPullRequestsStore, StoredRelated
+from indexer.ports.related_items_store import RelatedItemsStore, StoredRelated
+
+PR = ItemKind.PULL_REQUEST
+ISSUE = ItemKind.ISSUE
 
 
 def hit(id_: int, score: float = 0.5, rerank: float | None = 0.9) -> SearchHit:
@@ -41,19 +44,19 @@ class Harness:
     """A store that the tests fill with pull requests. This one is the fake."""
 
     def __init__(self) -> None:
-        self.store: RelatedPullRequestsStore = InMemoryRelatedPullRequestsStore()
+        self.store: RelatedItemsStore = InMemoryRelatedItemsStore()
 
     def load(self, documents: Sequence[SearchDocument]) -> None:
-        self.store.indexed = {d.id for d in documents}  # pyright: ignore[reportAttributeAccessIssue]
+        self.store.indexed = {d.key for d in documents}  # pyright: ignore[reportAttributeAccessIssue]
 
-    def call(self, call: Callable[[RelatedPullRequestsStore], Awaitable[Any]]) -> Any:
+    def call(self, call: Callable[[RelatedItemsStore], Awaitable[Any]]) -> Any:
         return asyncio.run(call(self.store))
 
     def get(self, id_: int) -> StoredRelated | None:
-        return self.call(lambda s: s.get(id_))
+        return self.call(lambda s: s.get(ItemKind.PULL_REQUEST, id_))
 
     def save(self, id_: int, content_hash: str, hits: Sequence[SearchHit]) -> None:
-        self.call(lambda s: s.save(id_, content_hash, hits))
+        self.call(lambda s: s.save(ItemKind.PULL_REQUEST, id_, content_hash, hits))
 
 
 class PostgresStoreHarness(Harness):
@@ -64,12 +67,12 @@ class PostgresStoreHarness(Harness):
     def load(self, documents: Sequence[SearchDocument]) -> None:
         self._documents.load(documents)
 
-    def call(self, call: Callable[[RelatedPullRequestsStore], Awaitable[Any]]) -> Any:
+    def call(self, call: Callable[[RelatedItemsStore], Awaitable[Any]]) -> Any:
         async def run() -> Any:
             pool: AsyncConnectionPool = AsyncConnectionPool(self.url, open=False)
             async with pool:
                 await pool.open()
-                return await call(RelatedPullRequestsStorePostgresAdapter(pool))
+                return await call(RelatedItemsStorePostgresAdapter(pool))
 
         return asyncio.run(run())
 
@@ -190,22 +193,27 @@ class TestPostgres:
         pg.save(1, "h1", [hit(2)])
         with psycopg.connect(pg.url, autocommit=True) as conn:
             conn.execute("DELETE FROM pull_request_search WHERE pull_request_id = 1")
-            count = conn.execute("SELECT count(*) FROM pull_request_related_items").fetchone()
 
-        assert count == (0,)
+        assert pg.get(1) is None
 
     def test_pending_gives_the_pull_requests_with_no_list_or_an_old_one(
         self, pg: PostgresStoreHarness
     ) -> None:
         current = IndexablePullRequest(1, "Retry the webhook", "Body").content_hash
-        assert pg.call(lambda s: s.pending(10)) == [1, 2]
+        assert pg.call(lambda s: s.pending(10)) == [
+            (ItemKind.PULL_REQUEST, 1),
+            (ItemKind.PULL_REQUEST, 2),
+        ]
 
         pg.save(1, current, [])
-        assert pg.call(lambda s: s.pending(10)) == [2]
+        assert pg.call(lambda s: s.pending(10)) == [(ItemKind.PULL_REQUEST, 2)]
 
         pg.save(1, "an old hash", [])
-        assert pg.call(lambda s: s.pending(10)) == [1, 2]
-        assert pg.call(lambda s: s.pending(1)) == [1]
+        assert pg.call(lambda s: s.pending(10)) == [
+            (ItemKind.PULL_REQUEST, 1),
+            (ItemKind.PULL_REQUEST, 2),
+        ]
+        assert pg.call(lambda s: s.pending(1)) == [(ItemKind.PULL_REQUEST, 1)]
 
     def test_clear_deletes_all_the_lists(self, pg: PostgresStoreHarness) -> None:
         pg.save(1, "h1", [hit(2)])
@@ -214,3 +222,35 @@ class TestPostgres:
         pg.call(lambda s: s.clear())
 
         assert pg.get(1) is None and pg.get(2) is None
+
+
+def test_a_list_has_both_kinds_and_an_issue_can_have_one(harness: Harness) -> None:
+    harness.load([doc(1, "One"), doc(1, "Issue one", kind=ISSUE, number=2)])
+    issue_hit = SearchHit(1, ISSUE, 2, "Issue one", "open", "gitsudo-io/indexer", 0.5, "")
+
+    harness.call(lambda s: s.save(ISSUE, 1, "h1", [hit(1), issue_hit]))
+    harness.call(lambda s: s.save(PR, 1, "h2", [issue_hit]))
+
+    for_issue = harness.call(lambda s: s.get(ISSUE, 1))
+    for_pull_request = harness.call(lambda s: s.get(PR, 1))
+    assert [(h.kind, h.id) for h in for_issue.hits] == [(PR, 1), (ISSUE, 1)]
+    assert [(h.kind, h.id) for h in for_pull_request.hits] == [(ISSUE, 1)]
+    assert for_pull_request.content_hash == "h2"
+
+
+@needs_postgres
+def test_a_deleted_target_drops_out_and_pending_covers_issues() -> None:
+    with fresh_database() as url:
+        apply_migrations(url)
+        harness = PostgresStoreHarness(url)
+        harness.load([doc(1, "One", "Body"), doc(1, "Two", "Body", kind=ISSUE, number=2)])
+        assert harness.call(lambda s: s.pending(10)) == [(ISSUE, 1), (PR, 1)]
+        current = IndexablePullRequest(1, "Two", "Body").content_hash
+        harness.call(lambda s: s.save(ISSUE, 1, current, [hit(1)]))
+        assert harness.call(lambda s: s.pending(10)) == [(PR, 1)]
+
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("DELETE FROM pull_request_search")
+            conn.execute("DELETE FROM pull_requests")
+
+        assert harness.call(lambda s: s.get(ISSUE, 1)).hits == []
