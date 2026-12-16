@@ -1,0 +1,63 @@
+"""`IssueSearchIndex` adapter that writes to Postgres (with the `vector` extension)."""
+
+from collections.abc import Sequence
+
+from psycopg_pool import AsyncConnectionPool
+
+from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import vector_literal
+from indexer.domain.issue_search import IndexableIssue
+
+SEARCH_TEXT = (
+    "CASE WHEN coalesce(i.body, '') = '' THEN i.title ELSE i.title || E'\\n\\n' || i.body END"
+)
+"""The SQL form of `IndexableIssue.text`."""
+
+STALE_FROM = f"""
+FROM issues i
+LEFT JOIN issue_search s ON s.issue_id = i.id
+WHERE (s.issue_id IS NULL
+   OR s.content_hash <> encode(sha256(convert_to({SEARCH_TEXT}, 'UTF8')), 'hex'))
+"""
+
+SELECT_STALE = f"SELECT i.id, i.title, i.body {STALE_FROM} ORDER BY i.id LIMIT %s"
+
+SELECT_STALE_FOR = f"SELECT i.id, i.title, i.body {STALE_FROM} AND i.id = ANY(%s) ORDER BY i.id"
+
+UPSERT_SEARCH = """
+INSERT INTO issue_search (issue_id, content_hash, embedding)
+VALUES (%s, %s, %s::vector)
+ON CONFLICT (issue_id) DO UPDATE SET
+    content_hash = EXCLUDED.content_hash,
+    embedding = EXCLUDED.embedding,
+    indexed_at = now()
+"""
+
+
+class IssueSearchIndexPostgresAdapter:
+    """Reads the issues that need an index, and saves the search rows."""
+
+    def __init__(self, pool: AsyncConnectionPool) -> None:
+        self._pool = pool
+
+    async def stale(self, limit: int) -> list[IndexableIssue]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(SELECT_STALE, (limit,))
+            rows = await cursor.fetchall()
+        return [IndexableIssue(id_, title, body) for id_, title, body in rows]
+
+    async def stale_for(self, issue_ids: Sequence[int]) -> list[IndexableIssue]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(SELECT_STALE_FOR, (list(issue_ids),))
+            rows = await cursor.fetchall()
+        return [IndexableIssue(id_, title, body) for id_, title, body in rows]
+
+    async def save(
+        self, items: Sequence[IndexableIssue], vectors: Sequence[Sequence[float]]
+    ) -> None:
+        if len(items) != len(vectors):
+            raise ValueError("There must be one vector for each item.")
+        async with self._pool.connection() as connection, connection.transaction():
+            for item, vector in zip(items, vectors, strict=True):
+                await connection.execute(
+                    UPSERT_SEARCH, (item.issue_id, item.content_hash, vector_literal(vector))
+                )

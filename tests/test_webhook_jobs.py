@@ -6,13 +6,13 @@ from typing import Any
 import pytest
 from fakes import InMemoryDeliveryStore, RecordingRunner
 from fastapi.testclient import TestClient
-from payloads import pr_payload
+from payloads import issue_payload, pr_payload
 from pydantic import SecretStr
 
 from indexer.app import JobsNeedAJobStoreError, MissingDatabaseUrlError, create_app
 from indexer.config import Settings
 from indexer.domain.delivery import Delivery
-from indexer.domain.job import PULL_REQUEST_JOB, job_for
+from indexer.domain.job import ISSUE_JOB, PULL_REQUEST_JOB, job_for
 from indexer.webhooks import sign
 
 SECRET = "It's a Secret to Everybody"
@@ -65,6 +65,21 @@ def test_a_pull_request_event_saves_a_job_and_wakes_the_runner(setup: Setup) -> 
     assert setup.store.job_keys == [5]
     assert len(setup.store.deliveries) == 1
     assert setup.runner.calls == ["start", "notify", "stop"]
+
+
+def test_an_issue_event_saves_an_issue_job_and_wakes_the_runner(setup: Setup) -> None:
+    with setup.client:
+        response = post(setup.client, issue_payload(issue_id=7), event="issues")
+
+    assert response.status_code == 202
+    assert setup.store.jobs == [(ISSUE_JOB, 7)]
+    assert setup.runner.calls == ["start", "notify", "stop"]
+
+
+def test_the_job_of_an_issue_event_has_the_id_of_the_issue() -> None:
+    assert job_for(delivery(issue_payload(issue_id=42), event="issues")) == (ISSUE_JOB, 42)
+    assert job_for(delivery({"issue": {}}, event="issues")) is None
+    assert job_for(delivery(issue_payload(), event="pull_request")) is None
 
 
 def test_another_event_is_saved_and_gets_no_job(setup: Setup) -> None:

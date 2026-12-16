@@ -344,6 +344,7 @@ def test_issues_has_the_expected_columns(conn: psycopg.Connection) -> None:
         "author_login": ("text", "YES"),
         "closed_at": ("timestamp with time zone", "YES"),
         "html_url": ("text", "YES"),
+        "tsv": ("tsvector", "YES"),
     }
 
 
@@ -465,3 +466,28 @@ def test_a_label_on_an_issue_cannot_be_deleted(conn: psycopg.Connection) -> None
 
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         conn.execute("DELETE FROM labels WHERE id = 5")
+
+
+# ---- issue search (migration 0009) ----
+
+
+def test_issue_search_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "issue_search") == {
+        "issue_id": ("bigint", "NO"),
+        "content_hash": ("text", "NO"),
+        "embedding": ("USER-DEFINED", "YES"),
+        "indexed_at": ("timestamp with time zone", "NO"),
+    }
+
+
+def test_a_search_row_needs_an_issue(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO issue_search (issue_id, content_hash) VALUES (999, 'x')")
+
+
+def test_an_issue_that_has_a_search_row_cannot_be_deleted_alone(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    add_issue(conn)
+    conn.execute("INSERT INTO issue_search (issue_id, content_hash) VALUES (200, 'x')")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("DELETE FROM issues WHERE id = 200")

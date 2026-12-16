@@ -207,10 +207,11 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/config.py` | Settings (`pydantic-settings`) |
 | `src/indexer/health.py` | `/healthz` and `/readyz` |
 | `scripts/migrate-db.py` | Applies the SQL files of `db/migrations/`. See section 9 |
-| `src/indexer/services/` | The use cases: `ProcessPullRequestEvents` (the job: projects the events and embeds the pull requests), `BackfillPullRequests`, `SearchPullRequests` and others |
+| `src/indexer/services/` | The use cases: `ProcessPullRequestEvents` and `ProcessIssueEvents` (the jobs: project the events and embed the pull requests or the issues), `BackfillPullRequests`, `SearchPullRequests` and others |
 | `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
+| `scripts/index-issues.py` | Embeds the issues and fills `issue_search`. See section 10.3 |
 | `scripts/compute-related.py` | Computes the related pull requests that are missing or old. See section 10.10 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
@@ -658,15 +659,17 @@ The script embeds a pull request only when it has no row, or when the hash of it
 SELECT pull_request_id, vector_dims(embedding) FROM pull_request_search;
 ```
 
+The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the embeddings, and `scripts/index-issues.py [--rebuild]` fills it, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
+
 ### 10.4 The jobs inside the service
 
 Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --extra embedding` once, so that the model can load. Then start the service as usual (section 4). The job workers always run, in this one process; for local development you do not need a second one.
 
-- The webhook saves each `pull_request` event and one job in one transaction, and answers `202`. The request does not project: the job does.
+- The webhook saves each `pull_request` event and each `issues` event, with one job, in one transaction, and answers `202`. The request does not project: the job does.
 - A dispatcher claims the jobs after the debounce time, and gives each pull request to a worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
-- There are two kinds of job. After the worker embedded a pull request, it adds a `related` job for it (section 10.10). It does this only when the title or the body is new or changed: a label, a state change or a second delivery of the same text embeds nothing and adds no job.
+- There are three kinds of job: `pull_request`, `issue` and `related`. An `issue` job does the same as a `pull_request` job for an issue (project, then embed), and adds no `related` job. After the worker embedded a pull request, it adds a `related` job for it (section 10.10). It does this only when the title or the body is new or changed: a label, a state change or a second delivery of the same text embeds nothing and adds no job.
 - If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
-- `scripts/index-pull-requests.py` is not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
+- `scripts/index-pull-requests.py` and `scripts/index-issues.py` are not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
 - To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
 
 ### 10.5 Backfill the old pull requests of a repository
