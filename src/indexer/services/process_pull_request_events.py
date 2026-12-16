@@ -1,11 +1,12 @@
 """The use case that a worker runs for a batch of jobs: project the events, then index."""
 
+import asyncio
 import json
 import logging
 from collections import defaultdict
 from collections.abc import Sequence
 
-from indexer.domain.job import BatchResult, Job
+from indexer.domain.job import RELATED_JOB, BatchResult, Job
 from indexer.domain.pull_request_snapshot import (
     InvalidPullRequestEventError,
     PullRequestSnapshot,
@@ -13,6 +14,7 @@ from indexer.domain.pull_request_snapshot import (
 )
 from indexer.ports.delivery_reader import DeliveryReader
 from indexer.ports.embedder import Embedder
+from indexer.ports.job_queue import JobQueue
 from indexer.ports.pull_request_projection import PullRequestProjection
 from indexer.ports.pull_request_search_index import PullRequestSearchIndex
 
@@ -30,6 +32,11 @@ class ProcessPullRequestEvents:
     delivery stays in the store. A job that fails because of an error (for example, the database
     is down) is in `failed`, so the worker can release it. If the embedding of the batch fails,
     each pull request is tried alone, so one bad text does not stop the others.
+
+    With a `queue`, a pull request that was embedded gets a job `related` (its related pull
+    requests). So this happens only when the title or the body is new or changed: an event for a
+    label or a state, or a second delivery of the same text, embeds nothing and adds no job. If
+    the job cannot be added, the error is logged, and `scripts/compute-related.py` makes the list.
     """
 
     def __init__(
@@ -38,11 +45,13 @@ class ProcessPullRequestEvents:
         projection: PullRequestProjection,
         index: PullRequestSearchIndex,
         embedder: Embedder,
+        queue: JobQueue | None = None,
     ) -> None:
         self._deliveries = deliveries
         self._projection = projection
         self._index = index
         self._embedder = embedder
+        self._queue = queue
 
     async def process(self, jobs: Sequence[Job]) -> BatchResult:
         by_key: dict[int, list[Job]] = defaultdict(list)
@@ -60,16 +69,18 @@ class ProcessPullRequestEvents:
             else:
                 projected.append(key)
 
+        embedded: list[int] = []
         try:
-            await self._embed(projected)
+            embedded = await self._embed(projected)
         except Exception:
             logger.exception("The embedding of the batch failed. Trying each pull request alone.")
             for key in projected:
                 try:
-                    await self._embed([key])
+                    embedded.extend(await self._embed([key]))
                 except Exception:
                     logger.exception("Pull request %s: the embedding failed", key)
                     failed_keys.add(key)
+        await self._enqueue_related(embedded)
 
         done = tuple(job.id for job in jobs if job.key not in failed_keys)
         failed = tuple(job.id for job in jobs if job.key in failed_keys)
@@ -101,11 +112,24 @@ class ProcessPullRequestEvents:
             logger.warning("Job %s: cannot read delivery %s: %s", job.id, job.delivery_id, error)
             return None
 
-    async def _embed(self, pull_request_ids: Sequence[int]) -> None:
+    async def _embed(self, pull_request_ids: Sequence[int]) -> list[int]:
+        """Embed the pull requests whose text is new or changed. Give their IDs."""
         if not pull_request_ids:
-            return
+            return []
         items = await self._index.stale_for(pull_request_ids)
         if not items:
-            return
+            return []
         vectors = await self._embedder.embed_documents([item.text for item in items])
         await self._index.save(items, vectors)
+        return [item.pull_request_id for item in items]
+
+    async def _enqueue_related(self, pull_request_ids: Sequence[int]) -> None:
+        queue = self._queue
+        if queue is None:
+            return
+        for pull_request_id in pull_request_ids:
+            try:
+                # The queue is synchronous (it is made for the worker threads).
+                await asyncio.to_thread(queue.enqueue, RELATED_JOB, pull_request_id)
+            except Exception:
+                logger.exception("Pull request %s: cannot add the related job", pull_request_id)

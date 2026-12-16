@@ -211,6 +211,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/local-redelivery.py` | Loads the delivery files of `tmp/` into `webhook_events`. See section 10.2 |
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
+| `scripts/compute-related.py` | Computes the related pull requests that are missing or old. See section 10.10 |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
@@ -658,6 +659,7 @@ Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --e
 
 - The webhook saves each `pull_request` event and one job in one transaction, and answers `202`. The request does not project: the job does.
 - A dispatcher claims the jobs after the debounce time, and gives each pull request to a worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
+- There are two kinds of job. After the worker embedded a pull request, it adds a `related` job for it (section 10.10). It does this only when the title or the body is new or changed: a label, a state change or a second delivery of the same text embeds nothing and adds no job.
 - If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
 - `scripts/index-pull-requests.py` is not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
 - To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
@@ -781,3 +783,10 @@ curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true
 - The answer has the same fields as `/search` (`score`, `rerank_score`, `url`, `snippet`). With `rerank`, the results are in the order of `rerank_score`. It takes a few seconds, and the first call loads the model (about 12 seconds in all on a laptop). With `rerank=false` it takes about 0.1 second.
 - 404 when the pull request is not indexed. 503 when the service has no database.
 - The route has its own reranker, with the task "related pull request". `/search` has another one, with the task "search query". So after a call to each, two models are in memory.
+
+#### The stored lists (stage 4.4, ADR 0011)
+
+- When a pull request is new, or its title or body changed, a job of kind `related` computes its list (the default request: its repository, 20 candidates, reranked, the best 10) and stores it. The list has the hash of the text that it came from. The route uses the stored list for the default request only if that hash is the hash of the current text. The response has `cached: true` then. Any other request (`any_repository`, `state`, `rerank=false`, other `candidates`, `limit` over 10) is computed at once, with `cached: false`.
+- The tables: `pull_request_search.related_content_hash` and `related_computed_at` (the header), and `pull_request_related_items` (the IDs and scores). The title and the state are read from `pull_requests` each time. To see what is stored: `SELECT count(*) FROM pull_request_search WHERE related_content_hash IS NOT NULL;`
+- `uv run --extra embedding scripts/compute-related.py` computes the lists that are missing or old (for example, for pull requests that were indexed before migration `0007`). With `--rebuild` it deletes all the lists and computes them again. It takes about 4 seconds for each pull request.
+- The list of one pull request is not computed again when another pull request changes. Run the script with `--rebuild` to refresh all the lists.

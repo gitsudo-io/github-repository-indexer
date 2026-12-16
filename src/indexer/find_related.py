@@ -11,16 +11,22 @@ from pydantic import BaseModel
 
 from indexer.domain.search import SearchFilters
 from indexer.search import MAX_LIMIT, SearchResult, to_result
-from indexer.services.find_related_pull_requests import FindRelatedPullRequests
+from indexer.services.find_related_pull_requests import (
+    CACHED_CANDIDATES,
+    CACHED_LIMIT,
+    FindRelatedPullRequests,
+)
 
 router = APIRouter(tags=["find-related"])
 
-DEFAULT_CANDIDATES = 20
+DEFAULT_CANDIDATES = CACHED_CANDIDATES
 """The route reranks fewer candidates than the service does: 50 take 10 to 20 seconds."""
 
 
 class FindRelatedResponse(BaseModel):
     results: list[SearchResult]
+    cached: bool = False
+    """True when the list was computed before by a job (the default request only)."""
 
 
 @router.get("/find-related/{owner}/{repository}/{number}")
@@ -29,13 +35,58 @@ async def find_related(
     owner: str,
     repository: str,
     number: int,
-    state: Literal["open", "closed"] | None = None,
-    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 10,
-    candidates: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_CANDIDATES,
-    any_repository: bool = False,
-    rerank: bool = True,
+    state: Annotated[
+        Literal["open", "closed"] | None,
+        Query(description="Keep only the pull requests in this state. Default: all states."),
+    ] = None,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_LIMIT,
+            description=(
+                "How many pull requests to return: the first `limit` after the candidates are"
+                " ordered. It does not change the cost, because the reranker has already scored"
+                " all the candidates. It cannot give more results than `candidates`."
+            ),
+        ),
+    ] = 10,
+    candidates: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_LIMIT,
+            description=(
+                "How many pull requests the search takes before the reranker orders them. A"
+                " bigger number lets a good match that the search ranked low reach the top, but"
+                " the reranker takes more time (about 4 s for 20, 10 to 20 s for 50)."
+            ),
+        ),
+    ] = DEFAULT_CANDIDATES,
+    any_repository: Annotated[
+        bool,
+        Query(
+            description=(
+                "Search all repositories. Default: only the repository of the pull request."
+            )
+        ),
+    ] = False,
+    rerank: Annotated[
+        bool,
+        Query(
+            description=(
+                "Order the candidates with the reranker (slower, better). Without it, the order"
+                " is the order of `score`."
+            )
+        ),
+    ] = True,
 ) -> FindRelatedResponse:
     """Give the pull requests that are most like `owner/repository#number`, the best first.
+
+    The default request (the repository of the pull request, no `state`, `rerank`, the default
+    `candidates`, and `limit` of 10 or less) is answered from the list that a job computed when
+    the title or the body last changed, if there is one that is current: `cached` is then true.
+    Any other request is computed now.
 
     The search uses the stored embedding and the words of the pull request. With `rerank` (the
     default), a reranker puts the best `candidates` in a better order: it takes a few seconds, and
@@ -48,6 +99,17 @@ async def find_related(
     service: FindRelatedPullRequests | None = request.app.state.find_related
     if service is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Find-related needs the database")
+    default_request = (
+        not any_repository
+        and state is None
+        and rerank
+        and candidates == DEFAULT_CANDIDATES
+        and limit <= CACHED_LIMIT
+    )
+    if default_request:
+        stored = await service.cached(f"{owner}/{repository}", number, limit=limit)
+        if stored is not None:
+            return FindRelatedResponse(results=[to_result(hit) for hit in stored], cached=True)
     hits = await service.find(
         f"{owner}/{repository}",
         number,

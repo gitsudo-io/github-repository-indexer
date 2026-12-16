@@ -322,6 +322,15 @@ def test_get_gives_the_pull_request_with_its_body(harness: Harness) -> None:
     assert harness.get("gitsudo-io/other", 1) is None
 
 
+def test_get_by_id_gives_the_same_pull_request_as_get(harness: Harness) -> None:
+    harness.load([doc(1, "Add a webhook", "It saves each delivery")])
+
+    by_id = asyncio.run(harness._call(lambda b: b.get_by_id(1)))
+
+    assert by_id == harness.get("gitsudo-io/indexer", 1)
+    assert asyncio.run(harness._call(lambda b: b.get_by_id(99))) is None
+
+
 def test_similar_ranks_the_most_like_pull_request_first_and_never_gives_the_source(
     harness: Harness,
 ) -> None:

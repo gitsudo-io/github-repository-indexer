@@ -308,3 +308,20 @@ def test_a_new_job_is_pending_with_no_attempts(conn: psycopg.Connection) -> None
 def test_a_job_rejects_another_status(conn: psycopg.Connection) -> None:
     with pytest.raises(psycopg.errors.CheckViolation):
         conn.execute("INSERT INTO jobs (kind, key, status) VALUES ('pull_request', 1, 'lost')")
+
+
+def test_pull_request_search_has_the_related_columns(conn: psycopg.Connection) -> None:
+    found = columns(conn, "pull_request_search")
+
+    assert found["related_content_hash"] == ("text", "YES")
+    assert found["related_computed_at"] == ("timestamp with time zone", "YES")
+
+
+def test_pull_request_related_items_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "pull_request_related_items") == {
+        "pull_request_id": ("bigint", "NO"),
+        "rank": ("integer", "NO"),
+        "related_pull_request_id": ("bigint", "NO"),
+        "score": ("double precision", "NO"),
+        "rerank_score": ("double precision", "YES"),
+    }
