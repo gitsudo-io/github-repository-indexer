@@ -23,6 +23,12 @@ from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
     DeliveryStoreWithCopiesAdapter,
 )
 from indexer.adapters.outbound.embedder_qwen3_adapter import EmbedderQwen3Adapter
+from indexer.adapters.outbound.issue_projection_postgres_adapter import (
+    IssueProjectionPostgresAdapter,
+)
+from indexer.adapters.outbound.issue_search_index_postgres_adapter import (
+    IssueSearchIndexPostgresAdapter,
+)
 from indexer.adapters.outbound.job_queue_postgres_adapter import JobQueuePostgresAdapter
 from indexer.adapters.outbound.job_runner_pykka_adapter import JobRunnerPykkaAdapter
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
@@ -40,7 +46,7 @@ from indexer.adapters.outbound.search_backend_postgres_adapter import (
     SearchBackendPostgresAdapter,
 )
 from indexer.config import Settings, get_settings
-from indexer.domain.job import PULL_REQUEST_JOB, RELATED_JOB
+from indexer.domain.job import ISSUE_JOB, PULL_REQUEST_JOB, RELATED_JOB
 from indexer.find_related import router as find_related_router
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
@@ -53,6 +59,7 @@ from indexer.ports.reranker import Reranker
 from indexer.search import router as search_router
 from indexer.services.compute_related_pull_requests import ComputeRelatedPullRequests
 from indexer.services.find_related_pull_requests import FindRelatedPullRequests
+from indexer.services.process_issue_events import ProcessIssueEvents
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
 from indexer.services.search_pull_requests import SearchPullRequests
@@ -237,8 +244,9 @@ def make_job_runner(
 
     Each worker thread makes its own handler, with its own async pool, in its own event loop.
     All the workers share the one embedder and the one reranker: they have a thread lock.
-    There are two kinds of job: `pull_request` (project and index the pull request, and add a
-    `related` job when its text is new or changed) and `related` (its related pull requests).
+    There are three kinds of job: `pull_request` (project and index the pull request, and add a
+    `related` job when its text is new or changed), `issue` (project and index the issue) and
+    `related` (the related pull requests).
     """
     assert settings.database_url is not None
     url = settings.database_url.get_secret_value()
@@ -258,6 +266,12 @@ def make_job_runner(
                     PullRequestSearchIndexPostgresAdapter(pool),
                     embedder,
                     queue,
+                ),
+                ISSUE_JOB: ProcessIssueEvents(
+                    DeliveryReaderPostgresAdapter(pool),
+                    IssueProjectionPostgresAdapter(pool),
+                    IssueSearchIndexPostgresAdapter(pool),
+                    embedder,
                 ),
                 RELATED_JOB: ComputeRelatedPullRequests(
                     backend, store, FindRelatedPullRequests(backend, reranker)

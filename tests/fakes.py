@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from indexer.domain.delivery import Delivery
+from indexer.domain.issue_search import IndexableIssue
 from indexer.domain.issue_snapshot import IssueSnapshot
 from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
@@ -162,6 +163,50 @@ class InMemoryPullRequestSearchIndex:
     ) -> None:
         for item, vector in zip(items, vectors, strict=True):
             self.indexed[item.pull_request_id] = (item, list(vector))
+
+
+class InMemoryIssueSearchIndex:
+    """An `IssueSearchIndex` over a dict of issues, with no database.
+
+    With a `source`, the issues are the ones that the projection holds. `indexed` keeps the last
+    text and vector of each issue that `save` got.
+    """
+
+    def __init__(self, source: InMemoryIssueProjection | None = None) -> None:
+        self._source = source
+        self._issues: dict[int, IndexableIssue] = {}
+        self.indexed: dict[int, tuple[IndexableIssue, list[float]]] = {}
+
+    @property
+    def issues(self) -> dict[int, IndexableIssue]:
+        if self._source is None:
+            return self._issues
+        return {
+            id_: IndexableIssue(id_, snapshot.title, snapshot.body)
+            for id_, snapshot in self._source.issues.items()
+        }
+
+    @issues.setter
+    def issues(self, value: dict[int, IndexableIssue]) -> None:
+        self._issues = value
+
+    async def stale(self, limit: int) -> list[IndexableIssue]:
+        stale = [
+            item
+            for id_, item in sorted(self.issues.items())
+            if id_ not in self.indexed or self.indexed[id_][0] != item
+        ]
+        return stale[:limit]
+
+    async def stale_for(self, issue_ids: Sequence[int]) -> list[IndexableIssue]:
+        wanted = set(issue_ids)
+        return [item for item in await self.stale(len(self.issues)) if item.issue_id in wanted]
+
+    async def save(
+        self, items: Sequence[IndexableIssue], vectors: Sequence[Sequence[float]]
+    ) -> None:
+        for item, vector in zip(items, vectors, strict=True):
+            self.indexed[item.issue_id] = (item, list(vector))
 
 
 @dataclass

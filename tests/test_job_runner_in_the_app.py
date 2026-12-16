@@ -8,7 +8,7 @@ import psycopg
 import pytest
 from fakes import FakeReranker, HashEmbedder, RecordingRunner
 from fastapi.testclient import TestClient
-from payloads import pr_payload
+from payloads import issue_payload, pr_payload
 from postgres_support import apply_migrations, fresh_database, needs_postgres
 from pydantic import SecretStr
 
@@ -96,6 +96,49 @@ def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_
 
     # The webhook made the first job, not the test. The first job added the second one.
     assert jobs == [("pull_request", 5, "d-1"), ("related", 5, None)]
+
+
+@needs_postgres
+def test_an_issue_webhook_is_projected_and_embedded_by_the_job_of_the_service(
+    database_url: str,
+) -> None:
+    app = create_app(
+        settings=settings_for(database_url),
+        embedder=HashEmbedder(1024),
+        related_reranker=FakeReranker(),
+    )
+    payload = issue_payload(issue_id=8, number=4, title="The parser fails on tabs", labels=["bug"])
+    body = json.dumps(payload).encode()
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": "d-1",
+        "X-GitHub-Hook-Installation-Target-ID": "10",
+        "X-Hub-Signature-256": sign(SECRET.encode(), body),
+    }
+
+    with TestClient(app) as client:
+        assert client.post("/webhooks/github", content=body, headers=headers).status_code == 202
+        with psycopg.connect(database_url, autocommit=True) as conn:
+
+            def indexed() -> bool:
+                return conn.execute("SELECT count(*) FROM issue_search").fetchone() == (1,)
+
+            def jobs_done() -> bool:
+                return conn.execute("SELECT status FROM jobs").fetchall() == [("done",)]
+
+            wait_until(indexed)
+            wait_until(jobs_done)
+            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs").fetchall()
+            title = conn.execute("SELECT title FROM issues WHERE id = 8").fetchone()
+            labels = conn.execute("SELECT count(*) FROM issue_labels").fetchone()
+            pull_requests = conn.execute("SELECT count(*) FROM pull_request_search").fetchone()
+
+    # An issue job adds no `related` job, and no pull request row is made.
+    assert jobs == [("issue", 8, "d-1")]
+    assert title == ("The parser fails on tabs",)
+    assert labels == (1,)
+    assert pull_requests == (0,)
 
 
 @needs_postgres

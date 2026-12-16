@@ -42,14 +42,17 @@ class BatchResult:
     failed: tuple[int, ...]
 
 
-JOB_EVENTS = {"pull_request": ("pull_request", PULL_REQUEST_JOB)}
+JOB_EVENTS = {
+    "pull_request": ("pull_request", PULL_REQUEST_JOB),
+    "issues": ("issue", ISSUE_JOB),
+}
 """The events that get a job: the event name, then the key of its payload and the kind of job."""
 
 
 def job_for(delivery: Delivery) -> tuple[str, int] | None:
-    """The kind and the key of the job for a delivery: the ID of its pull request.
+    """The kind and the key of the job for a delivery: the ID of its pull request or issue.
 
-    Only a `pull_request` event gets a job. The result is None for any other event, and for an
+    Only an event in `JOB_EVENTS` gets a job. The result is None for any other event, and for an
     event whose body has no ID of the right type. The delivery is saved all the same.
     """
     entry = JOB_EVENTS.get(delivery.event or "")
