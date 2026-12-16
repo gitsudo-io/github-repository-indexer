@@ -5,7 +5,7 @@ import hashlib
 import math
 import threading
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,7 +15,7 @@ from indexer.domain.issue_snapshot import IssueSnapshot
 from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
-from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
+from indexer.domain.search import ItemKind, LinkType, SearchFilters, SearchHit, SearchMode
 from indexer.ports.job_handler import JobHandler
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
@@ -547,6 +547,46 @@ class InMemorySearchBackend:
         """Keep the positive scores, and give each one its rank (1 is the best)."""
         positive = sorted(((s, k) for k, s in scores.items() if s > 0), key=lambda x: (-x[0], x[1]))
         return {key: (score, rank) for rank, (score, key) in enumerate(positive, start=1)}
+
+
+class InMemoryItemLinks:
+    """`ItemLinks` over the documents of an `InMemorySearchBackend`.
+
+    `links` are (`owner/name`, number, type, target `owner/name`, target number).
+    """
+
+    def __init__(
+        self,
+        backend: InMemorySearchBackend,
+        links: Sequence[tuple[str, int, str, str, int]] = (),
+    ) -> None:
+        self._backend = backend
+        self.links = list(links)
+
+    async def linked(self, kind: ItemKind, item_id: int) -> list[SearchHit]:
+        documents = self._backend.documents
+        source = next((d for d in documents if d.key == (kind, item_id)), None)
+        if source is None:
+            return []
+        items = {(d.repository.lower(), d.number): d for d in documents}
+        here = (source.repository.lower(), source.number)
+        found: list[tuple[LinkType, SearchDocument]] = []
+        for repository, number, type_, target_repository, target_number in self.links:
+            start = (repository.lower(), number)
+            end = (target_repository.lower(), target_number)
+            for this, other, forward in ((start, end, True), (end, start, False)):
+                item = items.get(other)
+                if this != here or item is None:
+                    continue
+                if type_ != "closes":
+                    found.append((LinkType(type_), item))
+                    continue
+                pull_request, issue = (source, item) if forward else (item, source)
+                if pull_request.kind == ItemKind.PULL_REQUEST and issue.kind == ItemKind.ISSUE:
+                    link = LinkType.CLOSES if forward else LinkType.CLOSED_BY
+                    found.append((link, item))
+        found.sort(key=lambda x: (x[0] == LinkType.RELATES_TO, x[1].repository, x[1].number))
+        return [replace(self._backend._hit(d, 0.0), link=link) for link, d in found]
 
 
 class InMemoryRelatedItemsStore:

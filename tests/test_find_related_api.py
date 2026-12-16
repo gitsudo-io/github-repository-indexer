@@ -7,6 +7,7 @@ from fakes import (
     FakeReranker,
     HashEmbedder,
     InMemoryDeliveryStore,
+    InMemoryItemLinks,
     InMemoryRelatedItemsStore,
     InMemorySearchBackend,
     RecordingRunner,
@@ -183,3 +184,32 @@ def test_an_issue_is_a_source_and_kind_limits_the_results() -> None:
     [hit] = client.get("/find-related/gitsudo-io/indexer/1").json()["results"]
     assert hit["url"] == "https://github.com/gitsudo-io/indexer/issues/5"
     assert numbers(client.get("/find-related/gitsudo-io/indexer/1?kind=pull_request")) == []
+
+
+def test_a_recorded_link_comes_first_whatever_the_similarity() -> None:
+    issue = document(5, "Retry the webhook")
+    issue.kind = ItemKind.ISSUE
+    backend = InMemorySearchBackend(
+        [issue, document(1, "Retry the webhook handler"), document(2, "Update the build image")]
+    )
+    repository = "gitsudo-io/indexer"
+    links = InMemoryItemLinks(backend, [(repository, 2, "closes", repository, 5)])
+    store = InMemoryRelatedItemsStore()
+    service = FindRelatedItems(backend, FakeReranker(), store, links)
+    app = create_app(
+        Settings(github_webhook_secret=SecretStr("s"), database_url=None),
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
+        find_related=service,
+    )
+    client = TestClient(app)
+
+    def results(query: str = "") -> list[tuple[int, str | None]]:
+        response = client.get(f"/find-related/gitsudo-io/indexer/5{query}")
+        return [(r["number"], r["link"]) for r in response.json()["results"]]
+
+    assert results() == [(2, "closed_by"), (1, None)]
+    assert results("?limit=1") == [(2, "closed_by")]
+    assert results("?kind=issue") == []
+    job = ComputeRelatedItems(ItemKind.ISSUE, backend, store, service)
+    asyncio.run(job.compute(5))
+    assert results() == [(2, "closed_by"), (1, None)]  # the stored list too

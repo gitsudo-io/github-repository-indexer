@@ -27,9 +27,11 @@ from collections.abc import Callable
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
+from indexer.adapters.outbound.item_links_postgres_adapter import ItemLinksPostgresAdapter
 from indexer.adapters.outbound.reranker_qwen3_adapter import RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.search import ItemKind, SearchFilters, SearchHit
+from indexer.ports.item_links import ItemLinks
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
 from indexer.services.find_related_items import CANDIDATES, FindRelatedItems
@@ -52,7 +54,10 @@ def reference(value: str) -> tuple[str, int]:
 
 
 def line(hit: SearchHit, score: float) -> str:
-    return f"  {score:.4f}  {hit.repository}#{hit.number} ({hit.kind}, {hit.state})  {hit.title}"
+    note = f"  [{hit.link}]" if hit.link else ""
+    return (
+        f"  {score:.4f}  {hit.repository}#{hit.number} ({hit.kind}, {hit.state})  {hit.title}{note}"
+    )
 
 
 async def run(
@@ -66,9 +71,10 @@ async def run(
     limit: int,
     candidates: int,
     write: Callable[[str], object] = print,
+    links: ItemLinks | None = None,
 ) -> bool:
     """Print the results. Give False when the pull request is not indexed."""
-    service = FindRelatedItems(backend, reranker)
+    service = FindRelatedItems(backend, reranker, links=links)
     started = time.perf_counter()
     found = await service.find(
         repository,
@@ -120,6 +126,7 @@ async def main_async(url: str, args: argparse.Namespace) -> bool:
             any_repository=args.any_repository,
             limit=args.limit,
             candidates=args.candidates,
+            links=ItemLinksPostgresAdapter(pool),
         )
 
 

@@ -216,3 +216,42 @@ def test_a_later_pull_request_shows_in_the_stored_list_of_the_issue(database_url
     assert [(hit["kind"], hit["number"]) for hit in response.json()["results"]] == [
         ("pull_request", 6)
     ]
+
+
+@needs_postgres
+def test_a_closing_keyword_puts_the_pull_request_first_for_the_issue(database_url: str) -> None:
+    app = create_app(
+        settings=settings_for(database_url),
+        embedder=HashEmbedder(1024),
+        related_reranker=FakeReranker(),
+    )
+    pull_request = pr_payload(pr_id=5, number=6, title="Unrelated words")
+    pull_request["pull_request"]["body"] = "Closes #4"
+    pull_request["repository"]["default_branch"] = pull_request["pull_request"]["base"]["ref"]
+    deliveries = [
+        ("issues", "d-1", issue_payload(issue_id=8, number=4, title="The parser fails on tabs")),
+        ("pull_request", "d-2", pull_request),
+    ]
+
+    with TestClient(app) as client, psycopg.connect(database_url, autocommit=True) as conn:
+
+        def all_done() -> bool:
+            rows = conn.execute("SELECT status FROM jobs").fetchall()
+            return bool(rows) and all(row == ("done",) for row in rows)
+
+        for event, delivery_id, payload in deliveries:
+            body = json.dumps(payload).encode()
+            headers = {
+                "Content-Type": "application/json",
+                "X-GitHub-Event": event,
+                "X-GitHub-Delivery": delivery_id,
+                "X-GitHub-Hook-Installation-Target-ID": "10",
+                "X-Hub-Signature-256": sign(SECRET.encode(), body),
+            }
+            response = client.post("/webhooks/github", content=body, headers=headers)
+            assert response.status_code == 202
+            wait_until(all_done)
+        response = client.get("/find-related/gitsudo-io/indexer/4")
+
+    [first, *_] = response.json()["results"]
+    assert (first["number"], first["link"]) == (6, "closed_by")

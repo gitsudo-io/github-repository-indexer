@@ -20,6 +20,14 @@ class ItemKind(StrEnum):
     ISSUE = "issue"
 
 
+class LinkType(StrEnum):
+    """A recorded link from one item to another, seen from the first."""
+
+    CLOSES = "closes"  # the pull request closes the issue
+    CLOSED_BY = "closed_by"  # the issue is closed by the pull request
+    RELATES_TO = "relates_to"
+
+
 @dataclass(frozen=True)
 class SearchFilters:
     """Only the issues and pull requests that match all the filters that are set.
@@ -53,6 +61,8 @@ class SearchHit:
     """The text of the item. A reranker reads it. The API does not show it."""
     rerank_score: float | None = None
     """The score of the reranker (0 to 1). None when the hit was not reranked."""
+    link: LinkType | None = None
+    """The recorded link to the source of `/find-related`, if there is one."""
 
     @property
     def url(self) -> str:
