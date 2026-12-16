@@ -218,7 +218,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/benchmark.py`, `scripts/make-benchmark-queries.py` | Measures requests per second and latency of `/search`, and makes its queries. See section 10.8 |
-| `scripts/backfill-pull-requests.py` | Reads the old pull requests of a repository from GitHub and queues them. See section 10.5 |
+| `scripts/backfill.py` | Reads the old pull requests and issues of a repository from GitHub and queues them. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
@@ -672,25 +672,26 @@ Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --e
 - `scripts/index-pull-requests.py` and `scripts/index-issues.py` are not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
 - To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
 
-### 10.5 Backfill the old pull requests of a repository
+### 10.5 Backfill the old pull requests and issues of a repository
 
-A webhook only tells us about pull requests that change after the webhook exists. To index the older ones, read them from the GitHub REST API:
+A webhook only tells us about pull requests and issues that change after the webhook exists. To index the older ones, read them from the GitHub REST API. One script does both:
 
 ```sh
-uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer
-uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer --since 2026-01-01
-uv run scripts/backfill-pull-requests.py https://github.com/gitsudo-io/github-repository-indexer
-uv run scripts/backfill-pull-requests.py gitsudo-io/github-repository-indexer --no-cache
+uv run scripts/backfill.py gitsudo-io/github-repository-indexer
+uv run scripts/backfill.py gitsudo-io/github-repository-indexer --since 2026-01-01
+uv run scripts/backfill.py https://github.com/gitsudo-io/github-repository-indexer
+uv run scripts/backfill.py gitsudo-io/github-repository-indexer --no-cache
+uv run scripts/backfill.py gitsudo-io/github-repository-indexer --kind issues      # or pull-requests
 ```
 
-The script saves each pull request as a synthetic `pull_request` event (the action is `backfill`, and the delivery ID is `backfill-{repository ID}-{number}-{time of the last update}`) and one job, in one transaction. It does not project or embed. The job workers of the service do that (section 10.4), the same way as for a real event. If the service is not running, the jobs wait in the `jobs` table. Because the events are in `webhook_events`, `scripts/rebuild-tables.py` keeps the backfilled pull requests.
+`--kind` is `all` (the default), `pull-requests` or `issues`. The script saves each pull request as a synthetic `pull_request` event (the action is `backfill`, and the delivery ID is `backfill-{repository ID}-{number}-{time of the last update}`) and each issue as a synthetic `issues` event (the delivery ID is `backfill-issue-{repository ID}-{number}-{time of the last update}`). Each has one job, in one transaction. GitHub also puts the pull requests in the list of issues: the script leaves them out. An item of that list has no `repository` object, so the script reads it once with `GET /repos/{owner}/{repo}`. It does not project or embed. The job workers of the service do that (section 10.4), the same way as for a real event. If the service is not running, the jobs wait in the `jobs` table. Because the events are in `webhook_events`, `scripts/rebuild-tables.py` keeps the backfilled pull requests.
 
 - `INDEXER_DATABASE_URL` is required. `INDEXER_GITHUB_TOKEN` is optional: a public repository works without it, but GitHub then gives only 60 requests for each hour (a page has 100 pull requests). When GitHub says that the limit is reached, the script waits until the limit resets (for up to two minutes), and then stops with an error.
 - You can run the script again. A pull request that did not change keeps its delivery ID, so its event is saved once. It gets one more job, and the job does not embed it again because the hash of its text is the same.
 - The repository is `OWNER/REPO`, or the URL of its page on github.com, with or without the scheme (`https://github.com/OWNER/REPO` or `github.com/OWNER/REPO`). Other hosts are not supported.
 - `--since` stops the reading at the first pull request that was updated before the date.
 - ETags: the script remembers the ETag of each page that GitHub gave, in the file `tmp/github-etags.csv` (git ignores `tmp/`). On the next run it sends `If-None-Match`. For a page that did not change, GitHub answers `304 Not Modified` with no body, and this request does not count against the primary rate limit. The script skips that page and goes on to the next one (the file also keeps the `next` link). The script prints how many pages were not modified. It remembers a page only after it saved all the pull requests of the page, so a failure does not hide a page. One changed pull request moves up in the list (the order is by the last update), so the pages before its old place change too, and the script reads them again. The file is a cache: you can delete it. `--no-cache` reads every page again and does not use or change the file. Use it, or delete the file, if you deleted rows of `webhook_events` and want the pull requests back.
-- The tests are in `tests/test_backfill.py`. They use `httpx2.MockTransport`, so they do not call GitHub.
+- The tests are in `tests/test_backfill.py` and `tests/test_backfill_issues.py`. They use `httpx2.MockTransport`, so they do not call GitHub.
 
 ### 10.6 Search the pull requests
 

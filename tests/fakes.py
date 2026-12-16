@@ -371,9 +371,17 @@ class FakeGitHubClient:
     The items must be in the order of the real API: the most recently updated first.
     """
 
-    def __init__(self, pull_requests: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        pull_requests: list[dict[str, Any]] | None = None,
+        issues: list[dict[str, Any]] | None = None,
+        repository: dict[str, Any] | None = None,
+    ) -> None:
         self.pull_requests = pull_requests or []
+        self.issues = issues or []
+        self.repository = repository or {}
         self.calls: list[tuple[str, str, datetime | None]] = []
+        self.issue_calls: list[tuple[str, str, datetime | None]] = []
 
     async def list_pull_requests(
         self, owner: str, repository: str, *, since: datetime | None = None
@@ -383,6 +391,18 @@ class FakeGitHubClient:
             if since is not None and datetime.fromisoformat(item["updated_at"]) < since:
                 return
             yield item
+
+    async def list_issues(
+        self, owner: str, repository: str, *, since: datetime | None = None
+    ) -> AsyncGenerator[dict[str, Any]]:
+        self.issue_calls.append((owner, repository, since))
+        for item in self.issues:
+            if since is not None and datetime.fromisoformat(item["updated_at"]) < since:
+                return
+            yield item
+
+    async def get_repository(self, owner: str, repository: str) -> dict[str, Any]:
+        return self.repository
 
 
 @dataclass

@@ -37,7 +37,7 @@ class _CachedPage:
 
 
 class GitHubClientHttpxAdapter:
-    """Reads pull requests from GitHub.
+    """Reads pull requests and issues from GitHub.
 
     The token is optional. Without it, GitHub lets you read public repositories, but gives a
     small number of requests for each hour. When GitHub says that the limit is reached, the
@@ -85,7 +85,27 @@ class GitHubClientHttpxAdapter:
     async def list_pull_requests(
         self, owner: str, repository: str, *, since: datetime | None = None
     ) -> AsyncGenerator[dict[str, Any]]:
-        url: str | None = f"/repos/{owner}/{repository}/pulls"
+        async for item in self._list(f"/repos/{owner}/{repository}/pulls", since):
+            yield item
+
+    async def list_issues(
+        self, owner: str, repository: str, *, since: datetime | None = None
+    ) -> AsyncGenerator[dict[str, Any]]:
+        # GitHub puts the pull requests in this list too. They have a `pull_request` key.
+        async for item in self._list(f"/repos/{owner}/{repository}/issues", since):
+            if "pull_request" not in item:
+                yield item
+
+    async def get_repository(self, owner: str, repository: str) -> dict[str, Any]:
+        response = await self._get(f"/repos/{owner}/{repository}", None)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise GitHubError(f"GitHub gave {type(data).__name__}, and not an object")
+        return data
+
+    async def _list(self, path: str, since: datetime | None) -> AsyncGenerator[dict[str, Any]]:
+        """Give the items of a list, page after page. The `since` rule and the ETags are here."""
+        url: str | None = path
         params: dict[str, str | int] | None = {
             "state": "all",
             "sort": "updated",
