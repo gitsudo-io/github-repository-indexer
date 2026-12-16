@@ -4,7 +4,7 @@ from collections.abc import Generator
 
 import psycopg
 import pytest
-from payloads import pr_payload
+from payloads import issue_payload, pr_payload
 from postgres_support import apply_migrations, fresh_database, load_script, needs_postgres
 from psycopg.types.json import Jsonb
 
@@ -80,7 +80,7 @@ def test_the_table_option_is_required(capsys: pytest.CaptureFixture[str]) -> Non
 
 def test_an_unknown_table_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
-        run("--table", "issues")
+        run("--table", "comments")
 
     assert exit_info.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
@@ -443,7 +443,7 @@ def add_several_events(conn: psycopg.Connection) -> None:
 def test_the_order_of_the_tables_follows_the_dependencies() -> None:
     order = rebuild.build_order(set(rebuild.TABLES))
 
-    assert order == ["owners", "repositories", "labels", "pull_requests"]
+    assert order == ["owners", "repositories", "labels", "pull_requests", "issues"]
 
 
 @pytest.mark.parametrize(
@@ -453,6 +453,8 @@ def test_the_order_of_the_tables_follows_the_dependencies() -> None:
         ({"labels", "pull_requests"}, ["labels", "pull_requests"]),
         ({"pull_requests", "owners"}, ["owners", "pull_requests"]),
         ({"labels"}, ["labels"]),
+        ({"issues", "pull_requests"}, ["pull_requests", "issues"]),
+        ({"issues", "labels", "owners"}, ["owners", "labels", "issues"]),
     ],
 )
 def test_a_subset_of_the_tables_is_put_in_the_order_of_the_dependencies(
@@ -554,7 +556,7 @@ def test_all_cannot_be_used_with_table(capsys: pytest.CaptureFixture[str]) -> No
     assert "not allowed with" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("value", ["issues", "labels,issues", ",", ""])
+@pytest.mark.parametrize("value", ["comments", "labels,comments", ",", ""])
 def test_a_list_with_an_unknown_table_is_refused(
     capsys: pytest.CaptureFixture[str], value: str
 ) -> None:
@@ -597,3 +599,146 @@ def test_the_hint_says_to_add_the_missing_table_to_the_list(
         "Rebuild repositories first: uv run scripts/rebuild-tables.py --table repositories" in err
     )
     assert "--table repositories,labels" in err
+
+
+# ---- issues ----
+
+
+def issues(conn: psycopg.Connection) -> list[tuple]:
+    return conn.execute(
+        "SELECT id, repository_id, number, title, state, updated_at FROM issues ORDER BY id"
+    ).fetchall()
+
+
+def add_issue_event(conn: psycopg.Connection, delivery_id: str, **kwargs: object) -> None:
+    add_event(conn, delivery_id, issue_payload(**kwargs), event="issues")  # type: ignore[arg-type]
+
+
+def run_issues() -> int:
+    run_tables("owners", "repositories", "labels")
+    return run("--table", "issues")
+
+
+def test_it_makes_the_issues_from_the_events(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_issue_event(conn, "d1", issue_id=1, number=1, title="First")
+    add_issue_event(conn, "d2", issue_id=2, number=2, title="Second", state="closed")
+
+    assert run_issues() == 0
+
+    assert [row[:5] for row in issues(conn)] == [
+        (1, 10, 1, "First", "open"),
+        (2, 10, 2, "Second", "closed"),
+    ]
+    assert "rebuilt issues: deleted 0, read 2 events, applied 2" in capsys.readouterr().out
+
+
+def test_it_links_the_labels_of_the_issues(conn: psycopg.Connection) -> None:
+    add_issue_event(conn, "d1", issue_id=1, labels=["bug", "docs"])
+
+    assert run_issues() == 0
+
+    rows = conn.execute(
+        "SELECT il.issue_id, l.name FROM issue_labels il JOIN labels l ON l.id = il.label_id"
+        " ORDER BY 2"
+    ).fetchall()
+    assert rows == [(1, "bug"), (1, "docs")]
+
+
+def test_it_deletes_the_issues_that_the_events_do_not_explain(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_issue_event(conn, "d1", issue_id=1)
+    run_issues()
+    conn.execute(
+        "INSERT INTO issues (id, repository_id, number, title, state, created_at, updated_at)"
+        " VALUES (99, 10, 99, 'Stale', 'open', now(), now())"
+    )
+    capsys.readouterr()
+
+    assert run_issues() == 0
+
+    assert [row[0] for row in issues(conn)] == [1]
+
+
+def test_the_newest_update_of_an_issue_wins_whatever_the_order_of_arrival(
+    conn: psycopg.Connection,
+) -> None:
+    add_issue_event(
+        conn,
+        "d1",
+        issue_id=1,
+        title="New",
+        updated_at="2026-12-14T11:00:00Z",
+    )
+    add_issue_event(
+        conn,
+        "d2",
+        issue_id=1,
+        title="Old",
+        updated_at="2026-12-14T10:00:00Z",
+    )
+
+    assert run_issues() == 0
+
+    assert [row[3] for row in issues(conn)] == ["New"]
+
+
+def test_the_issues_and_the_pull_requests_do_not_read_each_others_events(
+    conn: psycopg.Connection,
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, number=1))
+    add_issue_event(conn, "d2", issue_id=2, number=2)
+
+    run_tables("owners", "repositories", "labels")
+    assert run("--table", "pull_requests") == 0
+    assert run("--table", "issues") == 0
+
+    assert [row[0] for row in pull_requests(conn)] == [1]
+    assert [row[0] for row in issues(conn)] == [2]
+
+
+def test_the_owners_the_repositories_and_the_labels_come_from_both_kinds_of_event(
+    conn: psycopg.Connection,
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, repo_id=10, repo_name="indexer", labels=["bug"]))
+    add_issue_event(conn, "d2", issue_id=2, repo_id=20, repo_name="other", labels=["docs"])
+
+    assert run("--all") == 0
+
+    assert conn.execute("SELECT id FROM repositories ORDER BY id").fetchall() == [(10,), (20,)]
+    assert conn.execute("SELECT name FROM labels ORDER BY name").fetchall() == [
+        ("bug",),
+        ("docs",),
+    ]
+    assert [row[0] for row in pull_requests(conn)] == [1]
+    assert [row[0] for row in issues(conn)] == [2]
+
+
+def test_an_issue_event_that_is_not_valid_is_skipped_with_a_warning(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_issue_event(conn, "d1", issue_id=1)
+    add_event(conn, "bad", {"action": "opened"}, event="issues")
+
+    assert run_issues() == 0
+
+    out = capsys.readouterr().out
+    assert "warning: skipped bad" in out
+    assert [row[0] for row in issues(conn)] == [1]
+
+
+def test_a_failing_issue_rebuild_keeps_the_issues_and_says_which_table_to_rebuild(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_issue_event(conn, "d1", issue_id=1)
+    run_issues()
+    capsys.readouterr()
+    conn.execute("DELETE FROM issue_labels")
+    add_issue_event(conn, "d2", issue_id=2, number=2, repo_id=77)  # its repository is not there
+
+    assert run("--table", "issues") == 1
+
+    assert [row[0] for row in issues(conn)] == [1]
+    assert "Rebuild repositories first" in capsys.readouterr().err
