@@ -1,6 +1,6 @@
 # 0011. Related pull requests are computed in a job, when the title or the body changes
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
