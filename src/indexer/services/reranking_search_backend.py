@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import replace
 
-from indexer.domain.search import SearchFilters, SearchHit, SearchMode
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
 
@@ -50,16 +50,16 @@ class RerankingSearchBackend:
         reranked = [
             replace(hit, rerank_score=score) for hit, score in zip(hits, scores, strict=True)
         ]
-        reranked.sort(key=lambda hit: (-(hit.rerank_score or 0.0), hit.pull_request_id))
+        reranked.sort(key=lambda hit: (-(hit.rerank_score or 0.0), hit.kind, hit.id))
         return reranked[:limit]
 
     async def get(self, repository: str, number: int) -> SearchHit | None:
         return await self._backend.get(repository, number)
 
-    async def get_by_id(self, pull_request_id: int) -> SearchHit | None:
-        return await self._backend.get_by_id(pull_request_id)
+    async def get_by_id(self, kind: ItemKind, item_id: int) -> SearchHit | None:
+        return await self._backend.get_by_id(kind, item_id)
 
     async def similar(
-        self, pull_request_id: int, *, filters: SearchFilters, limit: int
+        self, kind: ItemKind, item_id: int, *, filters: SearchFilters, limit: int
     ) -> list[SearchHit]:
-        return await self._backend.similar(pull_request_id, filters=filters, limit=limit)
+        return await self._backend.similar(kind, item_id, filters=filters, limit=limit)

@@ -37,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
         "--repository", help="owner/name (default: search all the indexed repositories)"
     )
     parser.add_argument("--state", choices=("open", "closed"))
+    parser.add_argument(
+        "--kind", choices=("all", "pull_request", "issue"), default="all", help="default: all"
+    )
     parser.add_argument("--label", action="append", default=[], help="can be repeated")
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument(
@@ -56,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
                     "mode": mode,
                     "repository": args.repository,
                     "state": args.state,
+                    "kind": args.kind,
                     "labels": args.label,
                     "limit": args.limit,
                     "rerank": args.rerank,
@@ -74,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(
                         f"  {hit['rerank_score'] or hit['score']:.4f}  "
                         f"{hit['repository']}#{hit['number']} "
-                        f"({hit['state']})  {hit['title']}"
+                        f"({hit['kind']}, {hit['state']})  {hit['title']}"
                     )
     return 1 if failed else 0
 

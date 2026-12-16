@@ -8,15 +8,16 @@ from typing import Any
 DEFAULT_MODEL = "Qwen/Qwen3-Reranker-0.6B"
 
 DEFAULT_TASK = (
-    "Given a GitHub pull request, judge whether this other pull request is related "
-    "(duplicate, same bug, same feature, or a fix for it)"
+    "Given a GitHub issue or pull request, judge whether this other issue or pull request "
+    "is related (duplicate, same bug, same feature, or a fix for it)"
 )
 """The instruction that the model reads with each pair."""
 
 SEARCH_TASK = (
-    "Given a search query, judge whether this GitHub pull request is what the person looks for"
+    "Given a search query, judge whether this GitHub issue or pull request is what the "
+    "person looks for"
 )
-"""The instruction for a typed search phrase (not a pull request) as the query."""
+"""The instruction for a typed search phrase (not an item) as the query."""
 
 MAX_DOCUMENT_TOKENS = 1024
 """Tokens. A longer document is cut. The instruction and the query are never cut."""

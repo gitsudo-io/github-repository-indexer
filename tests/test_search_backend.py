@@ -7,11 +7,12 @@ from typing import Any
 import pytest
 from fakes import HashEmbedder, InMemorySearchBackend, SearchDocument
 from postgres_support import apply_migrations, fresh_database, needs_postgres
+from psycopg import sql
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import vector_literal
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
-from indexer.domain.search import SearchFilters, SearchHit, SearchMode
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
 from indexer.ports.search_backend import SearchBackend
 
 EMBEDDER = HashEmbedder(1024)
@@ -26,11 +27,14 @@ def doc(
     repository: str = "gitsudo-io/indexer",
     labels: tuple[str, ...] = (),
     embedded: bool = True,
+    kind: ItemKind = ItemKind.PULL_REQUEST,
+    number: int | None = None,
 ) -> SearchDocument:
     vector = None
     if embedded:
         vector = asyncio.run(EMBEDDER.embed_documents([f"{title}\n\n{body}" if body else title]))[0]
-    return SearchDocument(id_, id_, title, body, state, repository, labels, vector)
+    number = id_ if number is None else number
+    return SearchDocument(id_, number, title, body, state, repository, labels, vector, kind)
 
 
 class Harness:
@@ -70,7 +74,11 @@ class Harness:
         limit: int = 10,
     ) -> list[SearchHit]:
         return asyncio.run(
-            self._call(lambda b: b.similar(pull_request_id, filters=filters, limit=limit))
+            self._call(
+                lambda b: b.similar(
+                    ItemKind.PULL_REQUEST, pull_request_id, filters=filters, limit=limit
+                )
+            )
         )
 
     def get(self, repository: str, number: int) -> SearchHit | None:
@@ -150,27 +158,32 @@ class PostgresHarness(Harness):
                 (id_, repository_ids[repository], name),
             )
         for d in documents:
-            await connection.execute(
-                "INSERT INTO pull_requests VALUES (%s, %s, %s, %s, %s, %s, now(), now())",
-                (
-                    d.pull_request_id,
-                    repository_ids[d.repository],
-                    d.number,
-                    d.title,
-                    d.body,
-                    d.state,
-                ),
-            )
+            row = (d.id, repository_ids[d.repository], d.number, d.title, d.body, d.state)
+            if d.kind == ItemKind.ISSUE:
+                await connection.execute(
+                    "INSERT INTO issues (id, repository_id, number, title, body, state,"
+                    " created_at, updated_at, html_url)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, now(), now(), 'x')",
+                    row,
+                )
+                labels_table, search_table, column = "issue_labels", "issue_search", "issue_id"
+            else:
+                await connection.execute(
+                    "INSERT INTO pull_requests VALUES (%s, %s, %s, %s, %s, %s, now(), now())", row
+                )
+                labels_table = "pull_request_labels"
+                search_table, column = "pull_request_search", "pull_request_id"
             for name in d.labels:
                 await connection.execute(
-                    "INSERT INTO pull_request_labels VALUES (%s, %s)",
-                    (d.pull_request_id, label_ids[name]),
+                    sql.SQL("INSERT INTO {} VALUES (%s, %s)").format(sql.Identifier(labels_table)),
+                    (d.id, label_ids[name]),
                 )
             if d.vector is not None:
                 await connection.execute(
-                    "INSERT INTO pull_request_search (pull_request_id, content_hash, embedding)"
-                    " VALUES (%s, 'x', %s::vector)",
-                    (d.pull_request_id, vector_literal(d.vector)),
+                    sql.SQL(
+                        "INSERT INTO {} ({}, content_hash, embedding) VALUES (%s, 'x', %s::vector)"
+                    ).format(sql.Identifier(search_table), sql.Identifier(column)),
+                    (d.id, vector_literal(d.vector)),
                 )
 
 
@@ -185,7 +198,7 @@ def harness(request: pytest.FixtureRequest) -> Generator[Harness]:
 
 
 def ids(hits: list[SearchHit]) -> list[int]:
-    return [hit.pull_request_id for hit in hits]
+    return [hit.id for hit in hits]
 
 
 def test_lexical_search_finds_the_pull_requests_that_have_the_word(harness: Harness) -> None:
@@ -251,7 +264,7 @@ def test_a_hit_has_its_data_and_a_link(harness: Harness) -> None:
 
     [hit] = harness.search("webhook", mode=SearchMode.LEXICAL)
 
-    assert (hit.pull_request_id, hit.number, hit.title, hit.state) == (
+    assert (hit.id, hit.number, hit.title, hit.state) == (
         7,
         7,
         "Add a webhook",
@@ -313,7 +326,7 @@ def test_get_gives_the_pull_request_with_its_body(harness: Harness) -> None:
     hit = harness.get("gitsudo-io/indexer", 1)
 
     assert hit is not None
-    assert (hit.pull_request_id, hit.title, hit.body) == (
+    assert (hit.id, hit.title, hit.body) == (
         1,
         "Add a webhook",
         "It saves each delivery",
@@ -325,10 +338,10 @@ def test_get_gives_the_pull_request_with_its_body(harness: Harness) -> None:
 def test_get_by_id_gives_the_same_pull_request_as_get(harness: Harness) -> None:
     harness.load([doc(1, "Add a webhook", "It saves each delivery")])
 
-    by_id = asyncio.run(harness._call(lambda b: b.get_by_id(1)))
+    by_id = asyncio.run(harness._call(lambda b: b.get_by_id(ItemKind.PULL_REQUEST, 1)))
 
     assert by_id == harness.get("gitsudo-io/indexer", 1)
-    assert asyncio.run(harness._call(lambda b: b.get_by_id(99))) is None
+    assert asyncio.run(harness._call(lambda b: b.get_by_id(ItemKind.PULL_REQUEST, 99))) is None
 
 
 def test_similar_ranks_the_most_like_pull_request_first_and_never_gives_the_source(
@@ -396,3 +409,58 @@ def test_the_snippet_of_a_similar_pull_request_is_the_start_of_its_body(harness:
 
     assert hit.snippet.startswith("It retries the save of a webhook.")
     assert len(hit.snippet) <= 200
+
+
+def mixed() -> list[SearchDocument]:
+    """A pull request and an issue with the same ID, and one more of each."""
+    return [
+        doc(1, "Fix the webhook retry", labels=("bug",), number=10),
+        doc(1, "The webhook retry fails", labels=("bug",), number=11, kind=ItemKind.ISSUE),
+        doc(2, "Update the build image", number=12),
+        doc(3, "Webhook retry is slow", state="closed", number=13, kind=ItemKind.ISSUE),
+    ]
+
+
+def keys(hits: list[SearchHit]) -> list[tuple[str, int]]:
+    return sorted((hit.kind.value, hit.id) for hit in hits)
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+def test_search_covers_both_kinds_and_filters_by_kind(harness: Harness, mode: SearchMode) -> None:
+    harness.load(mixed())
+
+    def found(**filters: Any) -> list[tuple[str, int]]:
+        return keys(harness.search("webhook retry", mode=mode, filters=SearchFilters(**filters)))
+
+    both = [("issue", 1), ("issue", 3), ("pull_request", 1)]
+    assert [key for key in found() if key != ("pull_request", 2)] == both
+    assert found(kind=ItemKind.ISSUE) == [("issue", 1), ("issue", 3)]
+    assert ("issue", 1) not in found(kind=ItemKind.PULL_REQUEST)
+    assert found(labels=("bug",)) == [("issue", 1), ("pull_request", 1)]
+    assert found(kind=ItemKind.ISSUE, state="closed") == [("issue", 3)]
+
+
+def test_a_number_finds_an_issue_or_a_pull_request(harness: Harness) -> None:
+    harness.load(mixed())
+
+    issue = harness.get("gitsudo-io/indexer", 11)
+    pull_request = harness.get("gitsudo-io/indexer", 10)
+
+    assert issue is not None and pull_request is not None
+    assert (issue.kind, issue.id) == (ItemKind.ISSUE, 1)
+    assert issue.url == "https://github.com/gitsudo-io/indexer/issues/11"
+    assert (pull_request.kind, pull_request.id) == (ItemKind.PULL_REQUEST, 1)
+    assert pull_request.url == "https://github.com/gitsudo-io/indexer/pull/10"
+
+
+def test_similar_gives_both_kinds_and_never_the_source(harness: Harness) -> None:
+    harness.load(mixed())
+
+    def similar(filters: SearchFilters = SearchFilters()) -> list[SearchHit]:  # noqa: B008
+        return asyncio.run(
+            harness._call(lambda b: b.similar(ItemKind.ISSUE, 1, filters=filters, limit=10))
+        )
+
+    assert ("issue", 1) not in keys(similar())
+    assert ("pull_request", 1) in keys(similar())  # the same ID, another kind
+    assert keys(similar(SearchFilters(kind=ItemKind.ISSUE))) == [("issue", 3)]

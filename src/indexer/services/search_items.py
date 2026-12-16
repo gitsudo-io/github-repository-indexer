@@ -1,11 +1,11 @@
-"""The use case that searches the pull requests."""
+"""The use case that searches the issues and pull requests."""
 
 from indexer.domain.search import SearchFilters, SearchHit, SearchMode
 from indexer.ports.embedder import Embedder
 from indexer.ports.search_backend import SearchBackend
 
 
-class SearchPullRequests:
+class SearchItems:
     """Embeds the query when the mode needs it, and asks the backend.
 
     With `rerank` (off by default), it asks `reranked_backend` instead: the same search, and then a

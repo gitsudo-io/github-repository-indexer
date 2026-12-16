@@ -62,7 +62,7 @@ from indexer.services.find_related_pull_requests import FindRelatedPullRequests
 from indexer.services.process_issue_events import ProcessIssueEvents
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
-from indexer.services.search_pull_requests import SearchPullRequests
+from indexer.services.search_items import SearchItems
 from indexer.webhooks import router as webhooks_router
 
 logger = logging.getLogger("indexer.app")
@@ -164,7 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         # The reranker loads its model on the first search with `rerank`, like the embedder.
         app.state.reranker = app.state.reranker or RerankerQwen3Adapter(task=SEARCH_TASK)
         backend = SearchBackendPostgresAdapter(pool)
-        app.state.search = SearchPullRequests(
+        app.state.search = SearchItems(
             backend, embedder, RerankingSearchBackend(backend, app.state.reranker)
         )
     related_reranker: Reranker | None = app.state.related_reranker
@@ -316,7 +316,7 @@ def create_app(
     delivery_store: DeliveryStore | None = None,
     job_runner: JobRunner | None = None,
     embedder: Embedder | None = None,
-    search: SearchPullRequests | None = None,
+    search: SearchItems | None = None,
     reranker: Reranker | None = None,
     find_related: FindRelatedPullRequests | None = None,
     related_reranker: Reranker | None = None,

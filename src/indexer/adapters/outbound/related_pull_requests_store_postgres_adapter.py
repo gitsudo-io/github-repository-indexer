@@ -6,7 +6,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import SEARCH_TEXT
-from indexer.domain.search import SearchHit
+from indexer.domain.search import ItemKind, SearchHit
 from indexer.ports.related_pull_requests_store import StoredRelated
 
 SELECT_HEADER = """
@@ -16,7 +16,8 @@ FROM pull_request_search WHERE pull_request_id = %s
 
 # The title, the state and the repository are read now, not when the list was computed.
 SELECT_ITEMS = """
-SELECT p.id AS pull_request_id, p.number, p.title, p.state, o.name || '/' || r.name AS repository,
+SELECT 'pull_request' AS kind, p.id, p.number, p.title, p.state,
+       o.name || '/' || r.name AS repository,
        i.score, i.rerank_score, coalesce(p.body, '') AS body,
        left(coalesce(nullif(p.body, ''), p.title), 200) AS snippet
 FROM pull_request_related_items i
@@ -69,7 +70,11 @@ class RelatedPullRequestsStorePostgresAdapter:
                 SELECT_ITEMS, (pull_request_id,)
             )
             rows = await cursor.fetchall()
-        return StoredRelated(header[0], header[1], [SearchHit(**row) for row in rows])
+        return StoredRelated(
+            header[0],
+            header[1],
+            [SearchHit(**{**row, "kind": ItemKind(row["kind"])}) for row in rows],
+        )
 
     async def save(
         self, pull_request_id: int, content_hash: str, hits: Sequence[SearchHit]
@@ -82,7 +87,7 @@ class RelatedPullRequestsStorePostgresAdapter:
             for rank, hit in enumerate(hits, start=1):
                 await connection.execute(
                     INSERT_ITEM,
-                    (pull_request_id, rank, hit.pull_request_id, hit.score, hit.rerank_score),
+                    (pull_request_id, rank, hit.id, hit.score, hit.rerank_score),
                 )
 
     async def pending(self, limit: int) -> list[int]:

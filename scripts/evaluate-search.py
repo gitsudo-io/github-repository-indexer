@@ -43,7 +43,7 @@ from indexer.domain.evaluation import (
     format_table,
     parse_query_set,
 )
-from indexer.domain.search import SearchMode
+from indexer.domain.search import ItemKind, SearchFilters, SearchMode
 from indexer.services.evaluate_search import EvaluateSearch, Variant
 from indexer.services.reranking_search_backend import RerankingSearchBackend
 
@@ -57,14 +57,20 @@ MODES = (
 )
 
 
-def make_variant(name: str, mode: SearchMode, rerank: bool, pool: AsyncConnectionPool) -> Variant:
+def make_variant(
+    name: str,
+    mode: SearchMode,
+    rerank: bool,
+    pool: AsyncConnectionPool,
+    filters: SearchFilters = SearchFilters(),  # noqa: B008 (the value is frozen)
+) -> Variant:
     backend = SearchBackendPostgresAdapter(pool)
     if rerank:
-        return Variant(f"{name}-rerank", RerankingSearchBackend(backend, RERANKER), mode)
-    return Variant(name, backend, mode)
+        return Variant(f"{name}-rerank", RerankingSearchBackend(backend, RERANKER), mode, filters)
+    return Variant(name, backend, mode, filters)
 
 
-VARIANTS: dict[str, Callable[[AsyncConnectionPool], Variant]] = {
+VARIANTS: dict[str, Callable[..., Variant]] = {
     f"{name}{suffix}": partial(make_variant, name, mode, rerank)
     for suffix, rerank in (("", False), ("-rerank", True))
     for name, mode in MODES
@@ -73,7 +79,10 @@ VARIANTS: dict[str, Callable[[AsyncConnectionPool], Variant]] = {
 INDEX_SIZES = """
 SELECT indexrelname, pg_size_pretty(pg_relation_size(indexrelid))
 FROM pg_stat_user_indexes
-WHERE indexrelname IN ('pull_requests_tsv_idx', 'pull_request_search_embedding_idx')
+WHERE indexrelname IN (
+    'pull_requests_tsv_idx', 'pull_request_search_embedding_idx',
+    'issues_tsv_idx', 'issue_search_embedding_idx'
+)
 ORDER BY indexrelname
 """
 
@@ -85,11 +94,13 @@ def load_queries(paths: list[Path]) -> list[LabelledQuery]:
     return queries
 
 
-async def evaluate(url: str, names: list[str], queries: list[LabelledQuery], k: int) -> str:
+async def evaluate(
+    url: str, names: list[str], queries: list[LabelledQuery], k: int, kind: ItemKind | None
+) -> str:
     pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
     async with pool:
         await pool.open()
-        variants = [VARIANTS[name](pool) for name in names]
+        variants = [VARIANTS[name](pool, filters=SearchFilters(kind=kind)) for name in names]
         reports = await EvaluateSearch(EmbedderQwen3Adapter()).run(variants, queries, k=k)
         async with pool.connection() as connection:
             cursor = await connection.execute(INDEX_SIZES)
@@ -103,7 +114,7 @@ async def evaluate(url: str, names: list[str], queries: list[LabelledQuery], k: 
         if q.query.relevant - set(q.ranked[:k])
     ]
     if missed:
-        lines += ["", f"Relevant pull requests that are not in the first {k} results:", *missed]
+        lines += ["", f"Relevant items that are not in the first {k} results:", *missed]
     return "\n".join(lines)
 
 
@@ -111,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("queries", nargs="+", type=Path, metavar="QUERIES.yaml")
     parser.add_argument("--variant", action="append", choices=sorted(VARIANTS), default=[])
+    parser.add_argument(
+        "--kind", choices=("all", *ItemKind), default="all", help="what to search (default: all)"
+    )
     parser.add_argument("--k", type=int, default=10, help="recall@k (default 10)")
     parser.add_argument("--output", type=Path, help="default: tmp/eval-DATE.md")
     args = parser.parse_args(argv)
@@ -127,7 +141,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
     try:
-        text = asyncio.run(evaluate(url, args.variant or list(VARIANTS), queries, args.k))
+        kind = None if args.kind == "all" else ItemKind(args.kind)
+        names = args.variant or list(VARIANTS)
+        text = asyncio.run(evaluate(url, names, queries, args.k, kind))
     except (psycopg.Error, RuntimeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

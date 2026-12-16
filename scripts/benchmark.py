@@ -60,7 +60,7 @@ def load_queries(path: Path) -> list[str]:
 
 
 async def request(
-    client: httpx2.AsyncClient, query: str, mode: str, rerank: bool, limit: int
+    client: httpx2.AsyncClient, query: str, mode: str, rerank: bool, limit: int, kind: str
 ) -> tuple[float, str | None]:
     """Send one search. Return the time in milliseconds, and the error (None if it worked)."""
     body: dict[str, str | bool | int] = {
@@ -68,6 +68,7 @@ async def request(
         "mode": mode,
         "rerank": rerank,
         "limit": limit,
+        "kind": kind,
     }
     started = time.perf_counter()
     error: str | None = None
@@ -90,6 +91,7 @@ async def run_configuration(
     duration: float,
     concurrency: int,
     limit: int,
+    kind: str,
 ) -> tuple[list[float], collections.Counter[str], float]:
     """Warm up, then measure. Return the latencies of the good requests, the errors and the seconds.
 
@@ -111,7 +113,7 @@ async def run_configuration(
             while time.perf_counter() < deadline:
                 query = queries[next_query % len(queries)]
                 next_query += 1
-                milliseconds, error = await request(client, query, mode, rerank, limit)
+                milliseconds, error = await request(client, query, mode, rerank, limit, kind)
                 if error is None:
                     latencies.append(milliseconds)
                 else:
@@ -146,6 +148,7 @@ class Arguments(argparse.Namespace):
     duration: float = 30.0
     concurrency: int = 4
     limit: int = 10
+    kind: str = "all"
     queries_file: Path = QUERIES_FILE
     url: str = f"http://127.0.0.1:{os.environ.get('INDEXER_PORT', '8080')}"
 
@@ -182,6 +185,7 @@ async def benchmark(args: Arguments) -> int:
                     duration=args.duration,
                     concurrency=args.concurrency,
                     limit=args.limit,
+                    kind=args.kind,
                 )
                 lines.append(row(name, latencies, errors.total(), seconds))
                 error_lines += [f"- {name}: {count} x {text}" for text, count in errors.items()]
@@ -192,6 +196,7 @@ async def benchmark(args: Arguments) -> int:
             f"{args.concurrency} at the same time",
             f"{len(queries)} queries",
             f"limit {args.limit}",
+            f"kind {args.kind}",
         ]
     )
     print(f"\n{settings_text}.")

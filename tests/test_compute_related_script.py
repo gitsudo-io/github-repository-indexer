@@ -29,7 +29,7 @@ class Setup:
         )
         self.store = InMemoryRelatedPullRequestsStore()
         self.store.current = {
-            d.pull_request_id: IndexablePullRequest(d.pull_request_id, d.title, d.body).content_hash
+            d.id: IndexablePullRequest(d.id, d.title, d.body).content_hash
             for d in self.backend.documents
         }
         self.lines: list[str] = []

@@ -10,26 +10,39 @@ class SearchMode(StrEnum):
     DENSE = "dense"  # meaning (the embedding of the query)
 
 
+class ItemKind(StrEnum):
+    """What an item is. The two kinds have separate ID spaces: an item is (`kind`, `id`).
+
+    The `number` is unique in a repository across the two kinds.
+    """
+
+    PULL_REQUEST = "pull_request"
+    ISSUE = "issue"
+
+
 @dataclass(frozen=True)
 class SearchFilters:
-    """Only the pull requests that match all the filters that are set.
+    """Only the issues and pull requests that match all the filters that are set.
 
-    `repository` is `owner/name`. `labels` are names: a pull request must have all of them.
+    `repository` is `owner/name`. `labels` are names: an item must have all of them. A `kind` of
+    None means both kinds.
     """
 
     repository: str | None = None
     state: str | None = None
     labels: tuple[str, ...] = ()
+    kind: ItemKind | None = None
 
 
 @dataclass(frozen=True)
 class SearchHit:
-    """One pull request that a search found. A higher `score` is a better match.
+    """One issue or pull request that a search found. A higher `score` is a better match.
 
     The scores of two modes, or of two searches, are not comparable.
     """
 
-    pull_request_id: int
+    id: int
+    kind: ItemKind
     number: int
     title: str
     state: str
@@ -37,10 +50,11 @@ class SearchHit:
     score: float
     snippet: str
     body: str = ""
-    """The text of the pull request. A reranker reads it. The API does not show it."""
+    """The text of the item. A reranker reads it. The API does not show it."""
     rerank_score: float | None = None
     """The score of the reranker (0 to 1). None when the hit was not reranked."""
 
     @property
     def url(self) -> str:
-        return f"https://github.com/{self.repository}/pull/{self.number}"
+        path = "issues" if self.kind == ItemKind.ISSUE else "pull"
+        return f"https://github.com/{self.repository}/{path}/{self.number}"

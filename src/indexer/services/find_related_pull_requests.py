@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from indexer.domain.pull_request_search import IndexablePullRequest
-from indexer.domain.search import SearchFilters, SearchHit
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit
 from indexer.ports.related_pull_requests_store import RelatedPullRequestsStore
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
@@ -21,7 +21,7 @@ CACHED_LIMIT = 10
 
 def text_hash(source: SearchHit) -> str:
     """The hash of the title and the body of a pull request: the hash of its indexed text."""
-    return IndexablePullRequest(source.pull_request_id, source.title, source.body).content_hash
+    return IndexablePullRequest(source.id, source.title, source.body).content_hash
 
 
 class FindRelatedPullRequests:
@@ -60,7 +60,7 @@ class FindRelatedPullRequests:
         The search is in the repository of the pull request, unless `filters.repository` is set
         or `any_repository` is true.
         """
-        source = await self._backend.get(repository, number)
+        source = await self._get(repository, number)
         if source is None:
             return None
         return await self.related_to(
@@ -85,8 +85,9 @@ class FindRelatedPullRequests:
         """The same as `find`, for a source that the caller has already read."""
         if filters.repository is None and not any_repository:
             filters = replace(filters, repository=source.repository)
+        filters = replace(filters, kind=ItemKind.PULL_REQUEST)
         hits = await self._backend.similar(
-            source.pull_request_id, filters=filters, limit=max(limit, candidates)
+            source.kind, source.id, filters=filters, limit=max(limit, candidates)
         )
         if not rerank or self._reranker is None:
             return hits[:limit]
@@ -94,8 +95,14 @@ class FindRelatedPullRequests:
         reranked = [
             replace(hit, rerank_score=score) for hit, score in zip(hits, scores, strict=True)
         ]
-        reranked.sort(key=lambda hit: (-(hit.rerank_score or 0.0), hit.pull_request_id))
+        reranked.sort(key=lambda hit: (-(hit.rerank_score or 0.0), hit.id))
         return reranked[:limit]
+
+    async def _get(self, repository: str, number: int) -> SearchHit | None:
+        source = await self._backend.get(repository, number)
+        if source is None or source.kind != ItemKind.PULL_REQUEST:
+            return None
+        return source
 
     async def cached(self, repository: str, number: int, *, limit: int) -> list[SearchHit] | None:
         """Give the stored list of the default request (at most `limit` hits), or None.
@@ -106,10 +113,10 @@ class FindRelatedPullRequests:
         """
         if self._store is None:
             return None
-        source = await self._backend.get(repository, number)
+        source = await self._get(repository, number)
         if source is None:
             return None
-        stored = await self._store.get(source.pull_request_id)
+        stored = await self._store.get(source.id)
         if stored is None or stored.content_hash != text_hash(source):
             return None
         return stored.hits[:limit]
