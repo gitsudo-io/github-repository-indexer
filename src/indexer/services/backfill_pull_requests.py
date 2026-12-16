@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from indexer.domain.backfill import backfill_delivery
-from indexer.domain.job import job_key
+from indexer.domain.job import job_for
 from indexer.domain.pull_request_snapshot import InvalidPullRequestEventError
 from indexer.ports.delivery_store import DeliveryStoreWithJobs
 from indexer.ports.github_client import GitHubClient
@@ -43,11 +43,11 @@ class BackfillPullRequests:
                 logger.warning("%s/%s: skipping a pull request: %s", owner, repository, error)
                 skipped += 1
                 continue
-            key = job_key(delivery)
-            if key is None:  # cannot happen: `backfill_delivery` checked the item
+            job = job_for(delivery)
+            if job is None:  # cannot happen: `backfill_delivery` checked the item
                 skipped += 1
                 continue
-            await self._store.save_with_job(delivery, key)
+            await self._store.save_with_job(delivery, *job)
             saved += 1
         logger.info("%s/%s: queued %d pull requests, skipped %d", owner, repository, saved, skipped)
         return BackfillResult(saved=saved, skipped=skipped)

@@ -6,7 +6,6 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.domain.delivery import Delivery
-from indexer.domain.job import PULL_REQUEST_JOB
 
 INSERT = """
 INSERT INTO webhook_events (delivery_id, target_id, event, action, headers, body, payload)
@@ -33,11 +32,11 @@ class DeliveryStorePostgresAdapter:
             await connection.execute(INSERT, event_params(delivery))
         return [f"postgres:webhook_events/{delivery.delivery_id}"]
 
-    async def save_with_job(self, delivery: Delivery, job_key: int) -> list[str]:
+    async def save_with_job(self, delivery: Delivery, kind: str, key: int) -> list[str]:
         """Save the event and a job for it in one transaction: both rows, or none."""
         async with self._pool.connection() as connection, connection.transaction():
             await connection.execute(INSERT, event_params(delivery))
-            await connection.execute(INSERT_JOB, (PULL_REQUEST_JOB, job_key, delivery.delivery_id))
+            await connection.execute(INSERT_JOB, (kind, key, delivery.delivery_id))
         return [f"postgres:webhook_events/{delivery.delivery_id}", "postgres:jobs"]
 
 

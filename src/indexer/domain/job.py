@@ -39,18 +39,26 @@ class BatchResult:
     failed: tuple[int, ...]
 
 
-def job_key(delivery: Delivery) -> int | None:
-    """The key of the job for a delivery: the ID of its pull request.
+JOB_EVENTS = {"pull_request": ("pull_request", PULL_REQUEST_JOB)}
+"""The events that get a job: the event name, then the key of its payload and the kind of job."""
 
-    Only a `pull_request` event gets a job. The result is None for any other event, and for a
-    `pull_request` event whose body has no pull request ID. The delivery is saved all the same.
+
+def job_for(delivery: Delivery) -> tuple[str, int] | None:
+    """The kind and the key of the job for a delivery: the ID of its pull request.
+
+    Only a `pull_request` event gets a job. The result is None for any other event, and for an
+    event whose body has no ID of the right type. The delivery is saved all the same.
     """
-    if delivery.event != "pull_request":
+    entry = JOB_EVENTS.get(delivery.event or "")
+    if entry is None:
         return None
+    field, kind = entry
     try:
         payload = json.loads(delivery.body)
     except ValueError:
         return None
-    pull_request = payload.get("pull_request") if isinstance(payload, dict) else None
-    key = pull_request.get("id") if isinstance(pull_request, dict) else None
-    return key if isinstance(key, int) and not isinstance(key, bool) else None
+    item = payload.get(field) if isinstance(payload, dict) else None
+    key = item.get("id") if isinstance(item, dict) else None
+    if isinstance(key, int) and not isinstance(key, bool):
+        return kind, key
+    return None

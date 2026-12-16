@@ -25,8 +25,8 @@ class DeliveryStore(Protocol):
 class DeliveryStoreWithJobs(DeliveryStore, Protocol):
     """A store that can save a delivery and a job for it in one transaction (see ADR 0007)."""
 
-    async def save_with_job(self, delivery: Delivery, job_key: int) -> list[str]:
-        """Save the delivery and a pending `pull_request` job with this key, or neither.
+    async def save_with_job(self, delivery: Delivery, kind: str, key: int) -> list[str]:
+        """Save the delivery and a pending job of this kind and key, or neither.
 
         It returns the locations.
 

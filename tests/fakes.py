@@ -25,15 +25,20 @@ class InMemoryDeliveryStore:
 
     def __init__(self) -> None:
         self.deliveries: list[Delivery] = []
-        self.job_keys: list[int] = []
+        self.jobs: list[tuple[str, int]] = []
 
     async def save(self, delivery: Delivery) -> list[str]:
         self.deliveries.append(delivery)
         return [f"memory:{delivery.target_id}/{len(self.deliveries)}"]
 
-    async def save_with_job(self, delivery: Delivery, job_key: int) -> list[str]:
-        """Make this fake a `DeliveryStoreWithJobs` too. It records the keys in `job_keys`."""
-        self.job_keys.append(job_key)
+    @property
+    def job_keys(self) -> list[int]:
+        """The keys of the jobs that were saved, in order."""
+        return [key for _, key in self.jobs]
+
+    async def save_with_job(self, delivery: Delivery, kind: str, key: int) -> list[str]:
+        """Make this fake a `DeliveryStoreWithJobs` too. It records the jobs in `jobs`."""
+        self.jobs.append((kind, key))
         return await self.save(delivery)
 
     async def get(self, delivery_id: str) -> Delivery | None:

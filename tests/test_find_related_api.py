@@ -6,8 +6,10 @@ import pytest
 from fakes import (
     FakeReranker,
     HashEmbedder,
+    InMemoryDeliveryStore,
     InMemoryRelatedPullRequestsStore,
     InMemorySearchBackend,
+    RecordingRunner,
     SearchDocument,
 )
 from fastapi.testclient import TestClient
@@ -85,7 +87,8 @@ def test_a_bad_request_is_422(client: TestClient, query: str) -> None:
 def test_it_says_503_when_there_is_no_database() -> None:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
-        delivery_store=object(),  # pyright: ignore[reportArgumentType]
+        delivery_store=InMemoryDeliveryStore(),
+        job_runner=RecordingRunner(),
     )
 
     with TestClient(app) as client:

@@ -4,19 +4,27 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from indexer.domain.event_fields import (
+    InvalidEventError,
+    LabelSnapshot,
+    author_login,
+    field,
+    labels_field,
+    object_field,
+    time_field,
+    visibility,
+)
 
-class InvalidPullRequestEventError(ValueError):
+__all__ = [
+    "InvalidPullRequestEventError",
+    "LabelSnapshot",
+    "PullRequestSnapshot",
+    "parse_pull_request_event",
+]
+
+
+class InvalidPullRequestEventError(InvalidEventError):
     """The payload of a `pull_request` event does not have the fields that we need."""
-
-
-@dataclass(frozen=True)
-class LabelSnapshot:
-    """A label of a repository, as one `pull_request` event shows it."""
-
-    id: int
-    name: str
-    color: str
-    description: str | None
 
 
 @dataclass(frozen=True)
@@ -58,67 +66,46 @@ def parse_pull_request_event(payload: object) -> PullRequestSnapshot:
 
     Raises `InvalidPullRequestEventError` if a field is missing or has the wrong type.
     """
-    pull_request = _object(payload, "pull_request")
-    repository = _object(payload, "repository")
-    owner = _object(repository, "owner")
+    try:
+        return _parse(payload)
+    except InvalidPullRequestEventError:
+        raise
+    except InvalidEventError as error:
+        raise InvalidPullRequestEventError(str(error)) from None
 
-    state = _field(pull_request, "state", str)
+
+def _parse(payload: object) -> PullRequestSnapshot:
+    pull_request = object_field(payload, "pull_request")
+    repository = object_field(payload, "repository")
+    owner = object_field(repository, "owner")
+
+    state = field(pull_request, "state", str)
     if state not in ("open", "closed"):
         raise InvalidPullRequestEventError(f"pull_request.state is {state!r}")
     return PullRequestSnapshot(
-        owner_id=_field(owner, "id", int),
-        owner_name=_field(owner, "login", str),
-        owner_type=_field(owner, "type", str),
-        repository_id=_field(repository, "id", int),
-        repository_name=_field(repository, "name", str),
-        repository_description=_field(repository, "description", str, optional=True),
-        repository_visibility=_visibility(repository),
-        pull_request_id=_field(pull_request, "id", int),
-        number=_field(pull_request, "number", int),
-        title=_field(pull_request, "title", str),
-        body=_field(pull_request, "body", str, optional=True),
+        owner_id=field(owner, "id", int),
+        owner_name=field(owner, "login", str),
+        owner_type=field(owner, "type", str),
+        repository_id=field(repository, "id", int),
+        repository_name=field(repository, "name", str),
+        repository_description=field(repository, "description", str, optional=True),
+        repository_visibility=visibility(repository),
+        pull_request_id=field(pull_request, "id", int),
+        number=field(pull_request, "number", int),
+        title=field(pull_request, "title", str),
+        body=field(pull_request, "body", str, optional=True),
         state=state,
-        created_at=_time(pull_request, "created_at"),
-        updated_at=_time(pull_request, "updated_at"),
+        created_at=time_field(pull_request, "created_at"),
+        updated_at=time_field(pull_request, "updated_at"),
         draft=_draft(pull_request),
-        author_login=_author_login(pull_request),
-        merged_at=_time(pull_request, "merged_at", optional=True),
-        closed_at=_time(pull_request, "closed_at", optional=True),
-        base_ref=_field(_object(pull_request, "base"), "ref", str),
-        head_ref=_field(_object(pull_request, "head"), "ref", str),
-        html_url=_field(pull_request, "html_url", str),
-        labels=_labels(pull_request),
+        author_login=author_login(pull_request, "pull_request"),
+        merged_at=time_field(pull_request, "merged_at", optional=True),
+        closed_at=time_field(pull_request, "closed_at", optional=True),
+        base_ref=field(object_field(pull_request, "base"), "ref", str),
+        head_ref=field(object_field(pull_request, "head"), "ref", str),
+        html_url=field(pull_request, "html_url", str),
+        labels=labels_field(pull_request, "pull_request"),
     )
-
-
-def _object(parent: object, key: str) -> dict[str, Any]:
-    value = parent.get(key) if isinstance(parent, dict) else None
-    if not isinstance(value, dict):
-        raise InvalidPullRequestEventError(f"{key} is missing or is not an object")
-    return value
-
-
-def _field[T](obj: dict[str, Any], key: str, kind: type[T], *, optional: bool = False) -> Any:
-    value = obj.get(key)
-    if value is None and optional:
-        return None
-    # `bool` is a kind of `int` in Python, but an ID is never a boolean.
-    if not isinstance(value, kind) or isinstance(value, bool):
-        raise InvalidPullRequestEventError(f"{key} is missing or is not a {kind.__name__}")
-    return value
-
-
-def _time(obj: dict[str, Any], key: str, *, optional: bool = False) -> Any:
-    text = _field(obj, key, str, optional=optional)
-    if text is None:
-        return None
-    try:
-        value = datetime.fromisoformat(text)
-    except ValueError:
-        raise InvalidPullRequestEventError(f"{key} is not a time: {text!r}") from None
-    if value.tzinfo is None:
-        raise InvalidPullRequestEventError(f"{key} has no time zone: {text!r}")
-    return value
 
 
 def _draft(pull_request: dict[str, Any]) -> bool:
@@ -129,43 +116,3 @@ def _draft(pull_request: dict[str, Any]) -> bool:
     if not isinstance(value, bool):
         raise InvalidPullRequestEventError("pull_request.draft is not a boolean")
     return value
-
-
-def _author_login(pull_request: dict[str, Any]) -> str | None:
-    """The login of the author. GitHub sends `user: null` for some deleted accounts."""
-    user = pull_request.get("user")
-    if user is None:
-        return None
-    if not isinstance(user, dict):
-        raise InvalidPullRequestEventError("pull_request.user is not an object")
-    return _field(user, "login", str)
-
-
-def _labels(pull_request: dict[str, Any]) -> tuple[LabelSnapshot, ...]:
-    values = pull_request.get("labels")
-    if values is None:
-        return ()
-    if not isinstance(values, list):
-        raise InvalidPullRequestEventError("pull_request.labels is not a list")
-    labels: dict[int, LabelSnapshot] = {}
-    for value in values:
-        if not isinstance(value, dict):
-            raise InvalidPullRequestEventError("a label is not an object")
-        label = LabelSnapshot(
-            id=_field(value, "id", int),
-            name=_field(value, "name", str),
-            color=_field(value, "color", str),
-            description=_field(value, "description", str, optional=True),
-        )
-        labels[label.id] = label  # a label that is listed twice counts once
-    return tuple(labels.values())
-
-
-def _visibility(repository: dict[str, Any]) -> str:
-    """`public`, `private` or `internal`. Old payloads only have the flag `private`."""
-    visibility = repository.get("visibility")
-    if visibility is None:
-        visibility = "private" if repository.get("private") is True else "public"
-    if visibility not in ("public", "private", "internal"):
-        raise InvalidPullRequestEventError(f"repository.visibility is {visibility!r}")
-    return visibility

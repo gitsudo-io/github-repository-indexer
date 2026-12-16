@@ -9,7 +9,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from fakes import InMemoryDeliveryStore
+from fakes import InMemoryDeliveryStore, RecordingRunner
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from postgres_support import apply_migrations, fresh_database, needs_postgres
@@ -79,7 +79,9 @@ def test_an_injected_store_needs_no_database_url(tmp_path: Path) -> None:
     store = InMemoryDeliveryStore()
     settings = Settings(github_webhook_secret=SecretStr(SECRET))
 
-    with TestClient(create_app(settings=settings, delivery_store=store)) as client:
+    with TestClient(
+        create_app(settings=settings, delivery_store=store, job_runner=RecordingRunner())
+    ) as client:
         assert post(client, json.dumps(ISSUE).encode()).status_code == 202
 
     assert len(store.deliveries) == 1
@@ -105,7 +107,7 @@ def test_files_are_saved_next_to_postgres_when_the_setting_is_on(
         assert post(client, body).status_code == 202
 
     assert [row[0] for row in rows(database_url)] == ["abc-123"]
-    folder = tmp_path / "9876" / "deliveries" / "other"
+    folder = tmp_path / "9876" / "deliveries" / "issues" / "opened"
     assert sorted(path.suffix for path in folder.iterdir()) == ["", ".json"]
 
 

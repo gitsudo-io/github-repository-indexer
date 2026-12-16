@@ -172,13 +172,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             RelatedPullRequestsStorePostgresAdapter(pool),
         )
     queue_pool: ConnectionPool | None = None
-    if app.state.job_runner is None and pool is not None:
+    runner: JobRunner | None = app.state.job_runner
+    if runner is None:
+        if pool is None:
+            raise MissingDatabaseUrlError(
+                "The service runs its jobs, and it has no database for the queue. "
+                "Set INDEXER_DATABASE_URL (see docs/development.md, section 8), "
+                "or give `create_app` a `job_runner`."
+            )
         assert embedder is not None  # Set above: there is a pool.
         queue_pool = make_queue_pool(settings)
         assert related_reranker is not None
-        app.state.job_runner = make_job_runner(settings, queue_pool, embedder, related_reranker)
-    runner: JobRunner | None = app.state.job_runner
-    if runner is not None and not isinstance(app.state.delivery_store, DeliveryStoreWithJobs):
+        runner = make_job_runner(settings, queue_pool, embedder, related_reranker)
+        app.state.job_runner = runner
+    if not isinstance(app.state.delivery_store, DeliveryStoreWithJobs):
         raise JobsNeedAJobStoreError(
             "The service runs jobs, but its delivery store cannot save a job with an event."
         )
@@ -187,14 +194,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await pool.open()
     if queue_pool is not None:
         queue_pool.open()
-    if runner is not None:
-        runner.start()
+    runner.start()
     try:
         yield
     finally:
-        if runner is not None:
-            # `stop` waits for the batch that a worker is doing, so it must not block the loop.
-            await asyncio.to_thread(runner.stop)
+        # `stop` waits for the batch that a worker is doing, so it must not block the loop.
+        await asyncio.to_thread(runner.stop)
         if queue_pool is not None:
             queue_pool.close()
         if pool is not None:
@@ -212,7 +217,7 @@ def make_database_pool(settings: Settings) -> AsyncConnectionPool | None:
 
 
 class JobsNeedAJobStoreError(RuntimeError):
-    """Jobs are on, but the delivery store cannot save a job: events would never be projected."""
+    """The delivery store cannot save a job with an event: events would never be projected."""
 
 
 class MissingDatabaseUrlError(RuntimeError):

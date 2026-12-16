@@ -206,11 +206,18 @@ def test_delivery_action_comes_from_the_payload(body: bytes, action: str | None)
         ("pull_request", b'{"action": "../x"}', "pull_requests"),
         ("pull_request", b"{}", "pull_requests"),
         ("pull_request", b"payload=%7B%7D", "pull_requests"),
+        ("issues", b'{"action": "opened"}', "issues/opened"),
+        ("issues", b'{"action": "../x"}', "issues"),
+        ("issues", b"{}", "issues"),
         ("push", b'{"ref": "refs/heads/main", "commits": []}', "push"),
-        ("push", b'{"action": "opened"}', "push"),  # only a pull request uses its action
+        (
+            "push",
+            b'{"action": "opened"}',
+            "push",
+        ),  # only a pull request and an issue have an action folder
         ("label", b'{"action": "created"}', "labels"),  # the action is not a folder
         ("ping", BODY, "other"),
-        ("issues", b'{"action": "opened"}', "other"),  # not classified
+        ("star", b'{"action": "created"}', "other"),  # not classified
     ],
 )
 def test_filesystem_puts_each_delivery_in_the_folder_of_its_kind(

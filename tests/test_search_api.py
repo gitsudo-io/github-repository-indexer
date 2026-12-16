@@ -3,7 +3,13 @@
 import asyncio
 
 import pytest
-from fakes import HashEmbedder, InMemorySearchBackend, SearchDocument
+from fakes import (
+    HashEmbedder,
+    InMemoryDeliveryStore,
+    InMemorySearchBackend,
+    RecordingRunner,
+    SearchDocument,
+)
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -134,7 +140,8 @@ def test_post_search_rejects_a_bad_request(client: TestClient, body: dict) -> No
 def test_search_says_503_when_there_is_no_database() -> None:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
-        delivery_store=object(),  # pyright: ignore[reportArgumentType]
+        delivery_store=InMemoryDeliveryStore(),
+        job_runner=RecordingRunner(),
     )
 
     with TestClient(app) as client:

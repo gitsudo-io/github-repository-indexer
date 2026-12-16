@@ -24,7 +24,7 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
 )
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.domain.backfill import backfill_delivery
-from indexer.domain.job import job_key
+from indexer.domain.job import PULL_REQUEST_JOB, job_for
 from indexer.domain.pull_request_snapshot import (
     InvalidPullRequestEventError,
     parse_pull_request_event,
@@ -44,7 +44,7 @@ def test_a_rest_item_becomes_a_delivery_that_the_parser_reads() -> None:
     assert (snapshot.pull_request_id, snapshot.repository_id) == (7, 10)
     assert (delivery.event, delivery.action) == ("pull_request", "backfill")
     assert delivery.target_id == "10"
-    assert job_key(delivery) == 7
+    assert job_for(delivery) == (PULL_REQUEST_JOB, 7)
 
 
 def test_the_delivery_id_changes_with_the_version_of_the_pull_request() -> None:
