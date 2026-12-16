@@ -90,3 +90,14 @@ def issue_payload(
     if labels is not None:
         payload["issue"]["labels"] = [label_payload(name) for name in labels]
     return payload
+
+
+def rest_issue(**kwargs: Any) -> dict[str, Any]:
+    """An item of `GET /repos/{owner}/{repo}/issues`: an issue with no `repository` object.
+    The arguments are the ones of `issue_payload`."""
+    return issue_payload(**kwargs)["issue"]
+
+
+def rest_repository(**kwargs: Any) -> dict[str, Any]:
+    """The object of `GET /repos/{owner}/{repo}`. The arguments are the ones of `issue_payload`."""
+    return issue_payload(**kwargs)["repository"]

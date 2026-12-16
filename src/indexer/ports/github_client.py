@@ -22,3 +22,22 @@ class GitHubClient(Protocol):
         It raises `GitHubError` when GitHub refuses.
         """
         ...
+
+    def list_issues(
+        self, owner: str, repository: str, *, since: datetime | None = None
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Give the issues of a repository, the most recently updated first.
+
+        The items are the JSON objects of `GET /repos/{owner}/{repo}/issues?state=all`. GitHub
+        also puts the pull requests in that list: the iterator leaves them out. The rule for
+        `since` and for `GitHubError` is the same as for `list_pull_requests`.
+        """
+        ...
+
+    async def get_repository(self, owner: str, repository: str) -> dict[str, Any]:
+        """Give the repository object of `GET /repos/{owner}/{repo}`.
+
+        An item of the list of issues has no `repository` object, so the caller needs this one.
+        It raises `GitHubError` when GitHub refuses.
+        """
+        ...

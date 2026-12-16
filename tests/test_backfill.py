@@ -369,7 +369,7 @@ def test_the_client_ignores_rows_of_the_file_that_are_not_valid(tmp_path: Path) 
 
 # ---- the repository argument of the script ----
 
-backfill_script = load_script("backfill-pull-requests.py")
+backfill_script = load_script("backfill.py")
 
 
 @pytest.mark.parametrize(

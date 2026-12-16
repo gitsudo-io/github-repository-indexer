@@ -316,11 +316,12 @@ flowchart LR
 | `PullRequestSearchIndexPostgresAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/pull_request_search_index_postgres_adapter.py` |
 | `PullRequestIndexer` | Use case | `src/indexer/services/pull_request_indexer.py` |
 | `scripts/index-pull-requests.py` | Composition root (a script) | `scripts/index-pull-requests.py` |
-| `backfill_delivery` | Domain (a synthetic `pull_request` delivery from a REST item) | `src/indexer/domain/backfill.py` |
+| `backfill_delivery`, `backfill_issue_delivery` | Domain (a synthetic `pull_request` or `issues` delivery from a REST item) | `src/indexer/domain/backfill.py` |
 | `GitHubClient` | Port (outbound) | `src/indexer/ports/github_client.py` |
 | `GitHubClientHttpxAdapter` | Adapter (outbound) | `src/indexer/adapters/outbound/github_client_httpx_adapter.py` |
 | `BackfillPullRequests` | Use case (saves each old pull request as an event and a job) | `src/indexer/services/backfill_pull_requests.py` |
-| `scripts/backfill-pull-requests.py` | Composition root (a script) | `scripts/backfill-pull-requests.py` |
+| `BackfillIssues` | Use case (saves each old issue as an event and a job) | `src/indexer/services/backfill_issues.py` |
+| `scripts/backfill.py` | Composition root (a script; pull requests and issues) | `scripts/backfill.py` |
 | `SearchMode`, `SearchFilters`, `SearchHit` | Domain | `src/indexer/domain/search.py` |
 | `SearchBackend` | Port (outbound) | `src/indexer/ports/search_backend.py` |
 | `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
