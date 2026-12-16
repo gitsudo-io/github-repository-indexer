@@ -1,6 +1,6 @@
 # 0013. One search for issues and pull requests, over a view
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-16
 
 ## Context
