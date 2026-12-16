@@ -103,16 +103,16 @@ There are three adapters. `DeliveryStoreFileSystemAdapter(root)` saves a deliver
 | JSON | `{ms}` has the headers, one `name: value` line each. `{ms}.json` has the body, pretty printed. |
 | Not JSON | `{ms}` has the headers, a blank line, and the body as received. |
 
-The kind comes from the `X-GitHub-Event` header. A pull request also uses the `"action"` of the payload (`Delivery.action`, which is None when the body is not a JSON object, has no action, or has a name that is not safe for a folder):
+The kind comes from the `X-GitHub-Event` header. A pull request and an issue also use the `"action"` of the payload (`Delivery.action`, which is None when the body is not a JSON object, has no action, or has a name that is not safe for a folder):
 
 ```mermaid
 flowchart TD
-    event{"X-GitHub-Event"} -- pull_request --> action{"Usable<br/>action?"}
+    event{"X-GitHub-Event"} -- "pull_request or issues" --> action{"Usable<br/>action?"}
     event -- push --> push["deliveries/push/"]
     event -- label --> labels["deliveries/labels/"]
     event -- any other --> other["deliveries/other/"]
-    action -- yes --> pra["deliveries/pull_requests/{action}/"]
-    action -- no --> pr["deliveries/pull_requests/"]
+    action -- yes --> pra["deliveries/{pull_requests or issues}/{action}/"]
+    action -- no --> pr["deliveries/{pull_requests or issues}/"]
 ```
 
 A push has no `action`. A `label` event has one (`created`, `edited` or `deleted`), but it has no action folder: all the label events go to `deliveries/labels/`. This is a first, simple classification. The Postgres adapter does not use it yet.

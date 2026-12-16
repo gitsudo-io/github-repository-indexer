@@ -44,14 +44,16 @@ import psycopg
 from indexer.adapters.outbound.pull_request_sql import (
     DELETE_PULL_REQUEST_LABELS,
     INSERT_PULL_REQUEST_LABEL,
+    UPSERT_PULL_REQUEST,
+    pull_request_label_params,
+    pull_request_params,
+)
+from indexer.adapters.outbound.repository_sql import (
     UPSERT_LABEL,
     UPSERT_OWNER,
-    UPSERT_PULL_REQUEST,
     UPSERT_REPOSITORY,
     label_params,
     owner_params,
-    pull_request_label_params,
-    pull_request_params,
     repository_params,
 )
 from indexer.domain.pull_request_snapshot import (

@@ -16,6 +16,11 @@ from indexer.webhooks import sign
 
 SECRET = "It's a Secret to Everybody"
 PING = {"zen": "Keep it logically awesome.", "hook_id": 1, "repository": {"full_name": "o/r"}}
+STAR = {
+    "action": "created",
+    "starred_at": "2026-01-01T00:00:00Z",
+    "repository": {"full_name": "o/r"},
+}
 ISSUE = {"action": "opened", "issue": {"number": 7}, "repository": {"full_name": "o/r"}}
 
 
@@ -62,11 +67,11 @@ def test_ping_is_answered(client: TestClient) -> None:
 def test_event_is_accepted_and_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO", logger="indexer.webhooks")
 
-    response = post(client, ISSUE, "issues")
+    response = post(client, STAR, "star")
 
     assert response.status_code == 202
     assert response.json() == {"status": "received"}
-    assert "Delivery abc-123: event=issues action=opened repo=o/r" in caplog.text
+    assert "Delivery abc-123: event=star action=created repo=o/r" in caplog.text
 
 
 def test_missing_signature_is_rejected(client: TestClient) -> None:
@@ -133,7 +138,7 @@ def saved_names(tmp_path: Path) -> list[str]:
 
 
 def test_delivery_is_split_into_headers_and_json_body(client: TestClient, tmp_path: Path) -> None:
-    response = post(client, ISSUE, "issues")
+    response = post(client, STAR, "star")
 
     assert response.status_code == 202
     folder = tmp_path / "9876" / "deliveries" / "other"
@@ -141,14 +146,14 @@ def test_delivery_is_split_into_headers_and_json_body(client: TestClient, tmp_pa
     assert name.isdigit()  # the time of the save, in milliseconds
     assert json_name == f"{name}.json"
     headers_text = (folder / name).read_text()
-    assert "x-github-event: issues" in headers_text
+    assert "x-github-event: star" in headers_text
     assert "x-github-delivery: abc-123" in headers_text
     assert "x-github-hook-installation-target-id: 9876" in headers_text
     assert "x-hub-signature-256: sha256=" in headers_text
     assert '"action"' not in headers_text  # the body is not in the headers file
     body = (folder / json_name).read_text()
-    assert json.loads(body) == ISSUE
-    assert '"action": "opened"' in body  # pretty printed
+    assert json.loads(body) == STAR
+    assert '"action": "created"' in body  # pretty printed
 
 
 def test_body_that_is_not_json_is_saved_whole_in_one_file(
@@ -173,19 +178,19 @@ def test_body_that_is_not_json_is_saved_whole_in_one_file(
 
 
 def test_redelivery_is_saved_as_another_entry(client: TestClient, tmp_path: Path) -> None:
-    post(client, ISSUE, "issues")
-    post(client, {**ISSUE, "action": "closed"}, "issues")
+    post(client, STAR, "star")
+    post(client, {**STAR, "action": "deleted"}, "star")
 
     folder = tmp_path / "9876" / "deliveries" / "other"
     bodies = [
         (folder / name).read_text() for name in saved_names(tmp_path) if name.endswith(".json")
     ]
     assert len(bodies) == 2
-    assert any('"action": "opened"' in body for body in bodies)
-    assert any('"action": "closed"' in body for body in bodies)
+    assert any('"action": "created"' in body for body in bodies)
+    assert any('"action": "deleted"' in body for body in bodies)
 
 
-def test_pull_requests_and_pushes_are_saved_in_their_own_folders(
+def test_pull_requests_issues_and_pushes_are_saved_in_their_own_folders(
     client: TestClient, tmp_path: Path
 ) -> None:
     pull_request = {"action": "opened", "pull_request": {"number": 3}, "repository": {}}
@@ -194,22 +199,24 @@ def test_pull_requests_and_pushes_are_saved_in_their_own_folders(
     assert post(client, pull_request, "pull_request", delivery="d-pr").status_code == 202
     assert post(client, push, "push", delivery="d-push").status_code == 202
     assert post(client, ISSUE, "issues", delivery="d-issue").status_code == 202
+    assert post(client, STAR, "star", delivery="d-star").status_code == 202
 
     base = tmp_path / "9876" / "deliveries"
     assert sorted(path.suffix for path in (base / "pull_requests" / "opened").iterdir()) == [
         "",
         ".json",
     ]
+    assert sorted(path.suffix for path in (base / "issues" / "opened").iterdir()) == ["", ".json"]
     assert sorted(path.suffix for path in (base / "push").iterdir()) == ["", ".json"]
-    assert sorted(path.suffix for path in (base / "other").iterdir()) == ["", ".json"]  # `issues`
+    assert sorted(path.suffix for path in (base / "other").iterdir()) == ["", ".json"]  # `star`
 
 
 def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("DEBUG")
 
-    post(client, ISSUE, "issues")
+    post(client, STAR, "star")
 
-    assert "issue" not in caplog.text.replace("event=issues", "")
+    assert "starred_at" not in caplog.text
     assert "x-hub-signature-256" not in caplog.text
 
 
@@ -217,7 +224,7 @@ def test_payload_is_not_logged(client: TestClient, caplog: pytest.LogCaptureFixt
 def test_rejected_delivery_is_not_saved(
     client: TestClient, tmp_path: Path, signature: str | None
 ) -> None:
-    assert post(client, ISSUE, "issues", signature=signature).status_code == 401
+    assert post(client, STAR, "star", signature=signature).status_code == 401
 
     assert list(tmp_path.iterdir()) == []
 
@@ -237,7 +244,7 @@ def test_rejected_delivery_is_not_saved(
 def test_bad_id_headers_are_rejected(
     client: TestClient, tmp_path: Path, delivery: str | None, target_id: str | None
 ) -> None:
-    response = post(client, ISSUE, "issues", delivery=delivery, target_id=target_id)
+    response = post(client, STAR, "star", delivery=delivery, target_id=target_id)
 
     assert response.status_code == 400
     assert list(tmp_path.iterdir()) == []
@@ -249,11 +256,11 @@ def test_delivery_goes_to_the_delivery_store_port() -> None:
     settings = Settings(github_webhook_secret=SecretStr(SECRET))
     client = TestClient(create_app(settings=settings, delivery_store=store))
 
-    assert post(client, ISSUE, "issues").status_code == 202
+    assert post(client, STAR, "star").status_code == 202
 
     saved = store.deliveries[0]
-    assert json.loads(saved.body) == ISSUE
-    assert saved.event == "issues"
+    assert json.loads(saved.body) == STAR
+    assert saved.event == "star"
 
 
 @pytest.mark.parametrize("secret", [None, SecretStr("")])

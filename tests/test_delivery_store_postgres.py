@@ -105,7 +105,7 @@ def test_files_are_saved_next_to_postgres_when_the_setting_is_on(
         assert post(client, body).status_code == 202
 
     assert [row[0] for row in rows(database_url)] == ["abc-123"]
-    folder = tmp_path / "9876" / "deliveries" / "other"
+    folder = tmp_path / "9876" / "deliveries" / "issues" / "opened"
     assert sorted(path.suffix for path in folder.iterdir()) == ["", ".json"]
 
 

@@ -123,7 +123,7 @@ def test_an_event_and_its_job_are_saved_in_one_transaction(database_url: str) ->
         async with pool:
             await pool.open()
             await DeliveryStorePostgresAdapter(pool).save_with_job(
-                Delivery(headers=headers, body=body), 5
+                Delivery(headers=headers, body=body), "pull_request", 5
             )
 
     with pytest.raises(psycopg.errors.UndefinedTable):
