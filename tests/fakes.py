@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from indexer.domain.delivery import Delivery
+from indexer.domain.issue_snapshot import IssueSnapshot
 from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
@@ -57,6 +58,20 @@ class InMemoryPullRequestProjection:
         if current is not None and current.updated_at > snapshot.updated_at:
             return False
         self.pull_requests[snapshot.pull_request_id] = snapshot
+        return True
+
+
+class InMemoryIssueProjection:
+    """An `IssueProjection` that keeps the newest snapshot of each issue."""
+
+    def __init__(self) -> None:
+        self.issues: dict[int, IssueSnapshot] = {}
+
+    async def apply(self, snapshot: IssueSnapshot) -> bool:
+        current = self.issues.get(snapshot.issue_id)
+        if current is not None and current.updated_at > snapshot.updated_at:
+            return False
+        self.issues[snapshot.issue_id] = snapshot
         return True
 
 

@@ -325,3 +325,143 @@ def test_pull_request_related_items_has_the_expected_columns(conn: psycopg.Conne
         "score": ("double precision", "NO"),
         "rerank_score": ("double precision", "YES"),
     }
+
+
+# ---- issues (migration 0008) ----
+
+
+def test_issues_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "issues") == {
+        "id": ("bigint", "NO"),
+        "repository_id": ("bigint", "NO"),
+        "number": ("integer", "NO"),
+        "title": ("text", "NO"),
+        "body": ("text", "YES"),
+        "state": ("text", "NO"),
+        "state_reason": ("text", "YES"),
+        "created_at": ("timestamp with time zone", "NO"),
+        "updated_at": ("timestamp with time zone", "NO"),
+        "author_login": ("text", "YES"),
+        "closed_at": ("timestamp with time zone", "YES"),
+        "html_url": ("text", "YES"),
+    }
+
+
+def add_issue(conn: psycopg.Connection, issue_id: int = 200, number: int = 1) -> None:
+    conn.execute(
+        "INSERT INTO issues (id, repository_id, number, title, state, created_at, updated_at)"
+        " VALUES (%s, 10, %s, 'Title', 'open', now(), now())",
+        (issue_id, number),
+    )
+
+
+def test_an_issue_needs_a_repository(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute(
+            "INSERT INTO issues (id, repository_id, number, title, state, created_at, updated_at)"
+            " VALUES (200, 99, 1, 'Title', 'open', now(), now())"
+        )
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+def test_an_issue_accepts_each_state(conn: psycopg.Connection, state: str) -> None:
+    add_repository(conn)
+
+    conn.execute(
+        "INSERT INTO issues (id, repository_id, number, title, state, created_at, updated_at)"
+        " VALUES (200, 10, 1, 'Title', %s, now(), now())",
+        (state,),
+    )
+
+
+def test_an_issue_rejects_another_state(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            "INSERT INTO issues (id, repository_id, number, title, state, created_at, updated_at)"
+            " VALUES (200, 10, 1, 'Title', 'merged', now(), now())"
+        )
+
+
+def test_an_issue_accepts_any_state_reason(conn: psycopg.Connection) -> None:
+    """GitHub can add reasons, so there is no check."""
+    add_repository(conn)
+    add_issue(conn)
+
+    conn.execute("UPDATE issues SET state_reason = 'a reason that does not exist yet'")
+
+
+def test_the_number_of_an_issue_is_unique_in_its_repository(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    add_issue(conn, issue_id=200, number=1)
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_issue(conn, issue_id=201, number=1)
+
+
+def test_an_issue_and_a_pull_request_are_separate_tables(conn: psycopg.Connection) -> None:
+    """GitHub never gives one number to both. We do not check it across the two tables."""
+    add_repository(conn)
+    add_issue(conn, issue_id=200, number=1)
+
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 1, 'Title', NULL, 'open', now(), now())"
+    )
+
+
+def test_issue_labels_has_the_expected_columns(conn: psycopg.Connection) -> None:
+    assert columns(conn, "issue_labels") == {
+        "issue_id": ("bigint", "NO"),
+        "label_id": ("bigint", "NO"),
+    }
+
+
+def test_an_issue_has_many_labels_and_a_label_many_issues_and_pull_requests(
+    conn: psycopg.Connection,
+) -> None:
+    add_repository(conn)
+    add_issue(conn, issue_id=200, number=1)
+    add_issue(conn, issue_id=201, number=2)
+    conn.execute(
+        "INSERT INTO pull_requests VALUES (100, 10, 3, 'Title', NULL, 'open', now(), now())"
+    )
+    conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL, now())")
+    conn.execute("INSERT INTO labels VALUES (6, 10, 'docs', '0075ca', NULL, now())")
+    for issue_id, label_id in ((200, 5), (200, 6), (201, 5)):
+        conn.execute("INSERT INTO issue_labels VALUES (%s, %s)", (issue_id, label_id))
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")  # the same label
+
+    rows = conn.execute("SELECT issue_id, label_id FROM issue_labels ORDER BY 1, 2")
+    assert rows.fetchall() == [(200, 5), (200, 6), (201, 5)]
+
+
+def test_a_label_is_on_an_issue_only_once(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    add_issue(conn)
+    conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL, now())")
+    conn.execute("INSERT INTO issue_labels VALUES (200, 5)")
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute("INSERT INTO issue_labels VALUES (200, 5)")
+
+
+def test_an_issue_label_needs_an_issue_and_a_label(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    add_issue(conn)
+    conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL, now())")
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO issue_labels VALUES (999, 5)")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("INSERT INTO issue_labels VALUES (200, 999)")
+
+
+def test_a_label_on_an_issue_cannot_be_deleted(conn: psycopg.Connection) -> None:
+    add_repository(conn)
+    add_issue(conn)
+    conn.execute("INSERT INTO labels VALUES (5, 10, 'bug', 'd73a4a', NULL, now())")
+    conn.execute("INSERT INTO issue_labels VALUES (200, 5)")
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("DELETE FROM labels WHERE id = 5")

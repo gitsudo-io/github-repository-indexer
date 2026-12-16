@@ -27,3 +27,4 @@ Short records of the design decisions that are hard to change, or that a new rea
 | [0009](0009-pykka-actors-behind-a-port.md) | Pykka actors run the jobs, behind a port | Accepted |
 | [0010](0010-reranking-is-opt-in-for-search.md) | Reranking is an option of the search, and it is off by default | Accepted |
 | [0011](0011-related-pull-requests-are-computed-in-a-job.md) | Related pull requests are computed in a job, when the title or the body changes | Accepted |
+| [0012](0012-issues-have-their-own-tables-and-share-the-infrastructure.md) | Issues have their own tables and services, and share the infrastructure | Accepted |
