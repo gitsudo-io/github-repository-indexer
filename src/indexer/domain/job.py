@@ -19,6 +19,10 @@ RELATED_JOB = "related"
 ISSUE_RELATED_JOB = "issue_related"
 """The kind of a job that computes the related items of an issue (its ID is the key)."""
 
+LINKS_JOB = "links"
+"""The kind of a job that records links that GitHub reports. Its key is the repository ID, so
+the link jobs of one repository never run at the same time."""
+
 RELATED_JOBS = {ItemKind.PULL_REQUEST: RELATED_JOB, ItemKind.ISSUE: ISSUE_RELATED_JOB}
 """The related job of each kind of item. Such a job runs after the item was indexed, when its
 title or body changed. It can also come from another item (a refresh job, see ADR 0014)."""
@@ -52,12 +56,16 @@ class BatchResult:
 JOB_EVENTS = {
     "pull_request": ("pull_request", PULL_REQUEST_JOB),
     "issues": ("issue", ISSUE_JOB),
+    "issue_relates_to": ("repository", LINKS_JOB),
+    "links": ("repository", LINKS_JOB),
 }
 """The events that get a job: the event name, then the key of its payload and the kind of job."""
 
 
 def job_for(delivery: Delivery) -> tuple[str, int] | None:
     """The kind and the key of the job for a delivery: the ID of its pull request or issue.
+
+    For a link event the ID is the one of the repository.
 
     Only an event in `JOB_EVENTS` gets a job. The result is None for any other event, and for an
     event whose body has no ID of the right type. The delivery is saved all the same.

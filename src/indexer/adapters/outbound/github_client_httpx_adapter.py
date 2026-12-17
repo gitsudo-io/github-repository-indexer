@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,24 @@ PAGE_SIZE = 100
 MAX_WAIT_SECONDS = 120.0
 """The longest time that the client waits for a rate limit. A longer wait is an error."""
 MAX_TRIES = 3
+RELATES_TO_API_VERSION = "2026-03-10"
+"""The API version that has the "relates to" links. The other requests use an older one."""
+
+MANUAL_LINKS_QUERY = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        closingIssuesReferences(first: 50, userLinkedOnly: true) {
+          nodes { number repository { nameWithOwner } }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 @dataclass(frozen=True)
@@ -103,6 +122,52 @@ class GitHubClientHttpxAdapter:
             raise GitHubError(f"GitHub gave {type(data).__name__}, and not an object")
         return data
 
+    async def list_manual_closing_links(
+        self, owner: str, repository: str
+    ) -> AsyncGenerator[tuple[int, list[tuple[str, int]]]]:
+        after: str | None = None
+        while True:
+            body = {
+                "query": MANUAL_LINKS_QUERY,
+                "variables": {"owner": owner, "name": repository, "after": after},
+            }
+            response = await self._send(
+                partial(self._client.post, "/graphql", json=body, headers=self._headers)
+            )
+            answer = response.json()
+            try:
+                page = answer["data"]["repository"]["pullRequests"]
+                for node in page["nodes"]:
+                    issues = node["closingIssuesReferences"]["nodes"]
+                    yield (
+                        node["number"],
+                        [(i["repository"]["nameWithOwner"], i["number"]) for i in issues],
+                    )
+                if not page["pageInfo"]["hasNextPage"]:
+                    return
+                after = page["pageInfo"]["endCursor"]
+            except KeyError, TypeError:
+                errors = answer.get("errors") if isinstance(answer, dict) else None
+                raise GitHubError(f"GitHub GraphQL gave no data: {errors}") from None
+
+    async def list_related_issues(
+        self, owner: str, repository: str, number: int
+    ) -> list[tuple[str, int]]:
+        url: str | None = f"/repos/{owner}/{repository}/issues/{number}/relates_to"
+        params: dict[str, str | int] | None = {"per_page": PAGE_SIZE}
+        headers = {**self._headers, "X-GitHub-Api-Version": RELATES_TO_API_VERSION}
+        found: list[tuple[str, int]] = []
+        while url is not None:
+            response = await self._send(
+                partial(self._client.get, url, params=params, headers=headers)
+            )
+            for item in response.json():
+                owner_name = item["repository_url"].rsplit("/", 2)[-2:]
+                found.append(("/".join(owner_name), item["number"]))
+            url = response.links.get("next", {}).get("url")
+            params = None
+        return found
+
     async def _list(self, path: str, since: datetime | None) -> AsyncGenerator[dict[str, Any]]:
         """Give the items of a list, page after page. The `since` rule and the ETags are here."""
         url: str | None = path
@@ -139,12 +204,24 @@ class GitHubClientHttpxAdapter:
         self, url: str, params: dict[str, str | int] | None, etag: str | None = None
     ) -> httpx2.Response:
         headers = {**self._headers, "If-None-Match": etag} if etag else self._headers
+        return await self._send(
+            lambda: self._client.get(url, params=params, headers=headers),
+            not_modified=etag is not None,
+        )
+
+    async def _send(
+        self,
+        request: Callable[[], Awaitable[httpx2.Response]],
+        *,
+        not_modified: bool = False,
+    ) -> httpx2.Response:
+        """Send a request, and wait and try again when GitHub says that the limit is reached."""
         for attempt in range(1, MAX_TRIES + 1):
             try:
-                response = await self._client.get(url, params=params, headers=headers)
+                response = await request()
             except httpx2.TransportError as error:
                 raise GitHubError(f"cannot reach GitHub: {error}") from error
-            if response.status_code == 200 or (response.status_code == 304 and etag):
+            if response.status_code == 200 or (response.status_code == 304 and not_modified):
                 return response
             wait = _rate_limit_wait(response)
             if wait is None or wait > MAX_WAIT_SECONDS or attempt == MAX_TRIES:

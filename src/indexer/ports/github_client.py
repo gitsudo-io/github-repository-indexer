@@ -41,3 +41,19 @@ class GitHubClient(Protocol):
         It raises `GitHubError` when GitHub refuses.
         """
         ...
+
+    def list_manual_closing_links(
+        self, owner: str, repository: str
+    ) -> AsyncIterator[tuple[int, list[tuple[str, int]]]]:
+        """Give each pull request: its number, and the issues that a person linked to it by hand.
+
+        An issue is (`owner/name`, number). A pull request with no such link has an empty list.
+        It does not give the links from closing keywords. GitHub needs a token for this.
+        """
+        ...
+
+    async def list_related_issues(
+        self, owner: str, repository: str, number: int
+    ) -> list[tuple[str, int]]:
+        """Give the issues that the issue "relates to", as (`owner/name`, number)."""
+        ...

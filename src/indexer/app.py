@@ -32,6 +32,9 @@ from indexer.adapters.outbound.issue_search_index_postgres_adapter import (
 from indexer.adapters.outbound.item_links_postgres_adapter import ItemLinksPostgresAdapter
 from indexer.adapters.outbound.job_queue_postgres_adapter import JobQueuePostgresAdapter
 from indexer.adapters.outbound.job_runner_pykka_adapter import JobRunnerPykkaAdapter
+from indexer.adapters.outbound.link_projection_postgres_adapter import (
+    LinkProjectionPostgresAdapter,
+)
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
 from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
     PullRequestProjectionPostgresAdapter,
@@ -50,6 +53,7 @@ from indexer.config import Settings, get_settings
 from indexer.domain.job import (
     ISSUE_JOB,
     ISSUE_RELATED_JOB,
+    LINKS_JOB,
     PULL_REQUEST_JOB,
     RELATED_JOB,
 )
@@ -67,6 +71,7 @@ from indexer.search import router as search_router
 from indexer.services.compute_related_items import ComputeRelatedItems
 from indexer.services.find_related_items import FindRelatedItems
 from indexer.services.process_issue_events import ProcessIssueEvents
+from indexer.services.process_link_events import ProcessLinkEvents
 from indexer.services.process_pull_request_events import ProcessPullRequestEvents
 from indexer.services.reranking_search_backend import RerankingSearchBackend
 from indexer.services.search_items import SearchItems
@@ -252,9 +257,9 @@ def make_job_runner(
 
     Each worker thread makes its own handler, with its own async pool, in its own event loop.
     All the workers share the one embedder and the one reranker: they have a thread lock.
-    There are four kinds of job: `pull_request` and `issue` (project and index the item, and add a
+    There are five kinds of job: `pull_request` and `issue` (project and index the item, and add a
     related job when its text is new or changed), and `related` and `issue_related` (the related
-    items of a pull request and of an issue).
+    items of a pull request and of an issue). `links` records the links that GitHub reports.
     """
     assert settings.database_url is not None
     url = settings.database_url.get_secret_value()
@@ -282,6 +287,10 @@ def make_job_runner(
                     IssueSearchIndexPostgresAdapter(pool),
                     embedder,
                     queue,
+                ),
+                LINKS_JOB: ProcessLinkEvents(
+                    DeliveryReaderPostgresAdapter(pool),
+                    LinkProjectionPostgresAdapter(pool),
                 ),
                 RELATED_JOB: ComputeRelatedItems(
                     ItemKind.PULL_REQUEST, backend, store, finder, queue

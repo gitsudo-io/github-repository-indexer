@@ -10,7 +10,8 @@ The tables are `owners`, `repositories`, `labels`, `pull_requests`, `issues` and
 the tables. The script writes only the tables that you ask for. (`pull_requests` also has its rows
 in `pull_request_labels`, and `issues` in `issue_labels`, so it deletes and writes those too.)
 `pull_requests` is made from the `pull_request` events, and `issues` from the `issues` events.
-`links` (the table `item_links`) is made from the `pull_request` events. `owners`, `repositories`
+`links` (the table `item_links`) is made from the `pull_request`, `issue_relates_to` and `links`
+events. `owners`, `repositories`
 and `labels` are made from both kinds of event.
 
 The tables depend on each other through foreign keys. `DEPENDS_ON` is the graph of these
@@ -41,6 +42,7 @@ import os
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from graphlib import TopologicalSorter
 
 import psycopg
@@ -57,6 +59,7 @@ from indexer.adapters.outbound.link_sql import (
     INSERT_BODY_LINK,
     body_link_key,
     body_link_params,
+    link_statements,
 )
 from indexer.adapters.outbound.pull_request_sql import (
     DELETE_PULL_REQUEST_LABELS,
@@ -75,6 +78,7 @@ from indexer.adapters.outbound.repository_sql import (
 )
 from indexer.domain.event_fields import InvalidEventError
 from indexer.domain.issue_snapshot import IssueSnapshot, parse_issue_event
+from indexer.domain.link_event import LinkPair, LinkReplacement, parse_link_event
 from indexer.domain.pull_request_snapshot import (
     PullRequestSnapshot,
     parse_pull_request_event,
@@ -85,18 +89,31 @@ from indexer.domain.pull_request_snapshot import (
 # newest one. The SQL is the same as the one of the jobs (see `pull_request_sql.py` and
 # `issue_sql.py`). Pull requests and issues share one sequence of events: the order is by time.
 SELECT_EVENTS = """
-SELECT delivery_id, event, payload
+SELECT delivery_id, event, payload, received_at
 FROM webhook_events
 WHERE event = ANY(%s)
 ORDER BY coalesce(payload #>> '{pull_request,updated_at}', payload #>> '{issue,updated_at}'),
          received_at, delivery_id
 """
 
-Snapshot = PullRequestSnapshot | IssueSnapshot
 
-PARSERS: dict[str, Callable[[object], Snapshot]] = {
-    "pull_request": parse_pull_request_event,
-    "issues": parse_issue_event,
+@dataclass(frozen=True)
+class ReportedLinks:
+    """A change of the links that GitHub reports, and when we received it."""
+
+    change: LinkReplacement | LinkPair | None
+    at: datetime
+
+
+Snapshot = PullRequestSnapshot | IssueSnapshot | ReportedLinks
+
+PARSERS: dict[str, Callable[[object, datetime], Snapshot]] = {
+    "pull_request": lambda payload, _: parse_pull_request_event(payload),
+    "issues": lambda payload, _: parse_issue_event(payload),
+    "issue_relates_to": lambda payload, at: ReportedLinks(
+        parse_link_event("issue_relates_to", payload), at
+    ),
+    "links": lambda payload, at: ReportedLinks(parse_link_event("links", payload), at),
 }
 
 
@@ -122,14 +139,17 @@ Writer = Callable[[psycopg.Connection, Snapshot, Report], None]
 
 
 def write_owner(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    assert not isinstance(snapshot, ReportedLinks)  # the events of these tables only
     report.count(conn.execute(UPSERT_OWNER, owner_params(snapshot)).rowcount)
 
 
 def write_repository(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    assert not isinstance(snapshot, ReportedLinks)  # the events of these tables only
     report.count(conn.execute(UPSERT_REPOSITORY, repository_params(snapshot)).rowcount)
 
 
 def write_labels(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    assert not isinstance(snapshot, ReportedLinks)  # the events of these tables only
     for label in snapshot.labels:
         report.count(conn.execute(UPSERT_LABEL, label_params(snapshot, label)).rowcount)
 
@@ -157,6 +177,11 @@ def write_issue(conn: psycopg.Connection, snapshot: Snapshot, report: Report) ->
 
 
 def write_links(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    if isinstance(snapshot, ReportedLinks):
+        if snapshot.change is not None:
+            for sql, params in link_statements(snapshot.change, snapshot.at):
+                report.count(conn.execute(sql, params).rowcount)  # pyright: ignore[reportArgumentType]
+        return
     assert isinstance(snapshot, PullRequestSnapshot)  # `rebuild` gives it only its own events
     # The events come in the order of their time, so the last one of a pull request wins.
     conn.execute(DELETE_BODY_LINKS, body_link_key(snapshot))
@@ -186,8 +211,8 @@ TABLES: dict[str, Table] = {
     ),
     # The rows of `issue_labels` point to the issues, so they go first.
     "issues": Table(("issue_labels", "issues"), write_issue, ("issues",)),
-    # The links that the bodies of the pull requests name.
-    "links": Table(("item_links",), write_links, ("pull_request",)),
+    # The links that the bodies of the pull requests name, and those that GitHub reports.
+    "links": Table(("item_links",), write_links, ("pull_request", "issue_relates_to", "links")),
 }
 
 # The tables that each table needs: a table can only be written after these. `pull_requests`
@@ -233,10 +258,10 @@ def snapshots(
     # A named cursor reads the events in parts, so they are not all in memory at once.
     with conn.cursor(name="events") as events:
         events.execute(SELECT_EVENTS, (list(kinds),))
-        for delivery_id, kind, payload in events:
+        for delivery_id, kind, payload, received_at in events:
             report.events += 1
             try:
-                yield kind, PARSERS[kind](payload)
+                yield kind, PARSERS[kind](payload, received_at)
             except InvalidEventError as error:
                 report.invalid += 1
                 print(f"warning: skipped {delivery_id}: {error}")

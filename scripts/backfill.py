@@ -1,6 +1,6 @@
 """Read the pull requests and the issues of a repository from GitHub, and queue them for indexing.
 
-Usage: uv run scripts/backfill.py OWNER/REPO [--kind all|pull-requests|issues]
+Usage: uv run scripts/backfill.py OWNER/REPO [--kind all|pull-requests|issues|links]
                                   [--since 2026-01-01] [--no-cache]
        uv run scripts/backfill.py https://github.com/OWNER/REPO
 
@@ -8,15 +8,15 @@ The repository is `OWNER/REPO`, or the URL of its page on github.com, with or wi
 (`https://github.com/OWNER/REPO` and `github.com/OWNER/REPO`). A trailing `/` or `.git` is
 accepted. Only github.com is supported.
 
-`--kind` says what to read: `pull-requests`, `issues`, or `all` (the default). The script calls
-the GitHub REST API (`GET /repos/{owner}/{repo}/pulls?state=all` and
-`GET /repos/{owner}/{repo}/issues?state=all`). GitHub also puts the pull requests in the list of
-issues, and the script leaves them out. It saves each pull request as a synthetic `pull_request`
-event, and each issue as a synthetic `issues` event (the action is `backfill` for both), with a
-job, in one transaction. The service does the rest, as for a real webhook: its job workers
-project the pull request or the issue and index it. If the service is not running, the jobs wait
-in the table `jobs` until it runs. Because the events are in `webhook_events`, a rebuild of the
-tables (scripts/rebuild-tables.py) keeps the backfilled items.
+`--kind` says what to read: `pull-requests`, `issues`, `links`, or `all` (the default). The script
+calls the GitHub REST API (`GET /repos/{owner}/{repo}/pulls?state=all` and `GET
+/repos/{owner}/{repo}/issues?state=all`). GitHub also puts the pull requests in the list of issues,
+and the script leaves them out. It saves each pull request as a synthetic `pull_request` event, and
+each issue as a synthetic `issues` event (the action is `backfill` for both), with a job, in one
+transaction. The service does the rest, as for a real webhook: its job workers project the pull
+request or the issue and index it. If the service is not running, the jobs wait in the table `jobs`
+until it runs. Because the events are in `webhook_events`, a rebuild of the tables
+(scripts/rebuild-tables.py) keeps the backfilled items.
 
 You can run the script again at any time. An item that did not change has the same delivery ID,
 so its event is saved once. It gets one more job, and the job does not embed it again because its
@@ -28,6 +28,11 @@ The script remembers the ETag of each page that GitHub gave, in the file `tmp/gi
 request does not count against the rate limit. A page is remembered only after all its items
 were saved. `--no-cache` reads every page again and does not use or change the file. Use it, or
 delete the file, if you deleted rows of `webhook_events` and want the items back.
+
+`links` reads the links that the events do not tell us: the links made by hand between a pull
+request and an issue (only with a token), and the "relates to" links of each issue (one request
+for each issue). It saves a synthetic `links` event for each item whose links changed. It always
+reads all the items: `--since` and the ETags do not apply to it.
 
 `--since` is a date or a time with a time zone (for example `2026-01-01` or
 `2026-01-01T12:00:00+00:00`). A date has the time zone UTC. The script reads only the items that
@@ -55,14 +60,18 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryStorePostgresAdapter,
 )
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
+from indexer.adapters.outbound.link_projection_postgres_adapter import (
+    LinkProjectionPostgresAdapter,
+)
 from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_issues import BackfillIssues
+from indexer.services.backfill_links import BackfillLinks
 from indexer.services.backfill_pull_requests import BackfillPullRequests, BackfillResult
 
 ETAG_FILE = Path(__file__).resolve().parent.parent / "tmp" / "github-etags.csv"
 
 
-KINDS = ("pull-requests", "issues")
+KINDS = ("pull-requests", "issues", "links")
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,9 @@ async def backfill(
         try:
             results: list[KindResult] = []
             for kind in (kind for kind in KINDS if kind in kinds):
+                if kind == "links":
+                    results.append(await backfill_links(pool, token, store, owner, repository))
+                    continue
                 use_case = (
                     BackfillPullRequests(github, store)
                     if kind == "pull-requests"
@@ -104,6 +116,25 @@ async def backfill(
             return results
         finally:
             await github.aclose()
+
+
+async def backfill_links(
+    pool: AsyncConnectionPool,
+    token: str | None,
+    store: DeliveryStorePostgresAdapter,
+    owner: str,
+    repository: str,
+) -> KindResult:
+    """Read the links. It has its own client with no ETags: it needs the whole lists."""
+    github = GitHubClientHttpxAdapter(token)
+    if token is None:
+        print("note: INDEXER_GITHUB_TOKEN is not set, so links made by hand are not read")
+    try:
+        links = LinkProjectionPostgresAdapter(pool)
+        use_case = BackfillLinks(github, store, links, manual=token is not None)
+        return KindResult("link changes", await use_case.run(owner, repository), 0)
+    finally:
+        await github.aclose()
 
 
 def repository_name(value: str) -> tuple[str, str]:
@@ -147,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         "--kind",
         choices=("all", *KINDS),
         default="all",
-        help="what to read: pull requests, issues, or both (the default)",
+        help="what to read: pull requests, issues, links, or all (the default)",
     )
     parser.add_argument("--since", type=moment, help="only items updated on or after this")
     parser.add_argument(

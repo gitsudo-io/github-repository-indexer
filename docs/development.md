@@ -684,7 +684,7 @@ uv run scripts/backfill.py gitsudo-io/github-repository-indexer --no-cache
 uv run scripts/backfill.py gitsudo-io/github-repository-indexer --kind issues      # or pull-requests
 ```
 
-`--kind` is `all` (the default), `pull-requests` or `issues`. The script saves each pull request as a synthetic `pull_request` event (the action is `backfill`, and the delivery ID is `backfill-{repository ID}-{number}-{time of the last update}`) and each issue as a synthetic `issues` event (the delivery ID is `backfill-issue-{repository ID}-{number}-{time of the last update}`). Each has one job, in one transaction. GitHub also puts the pull requests in the list of issues: the script leaves them out. An item of that list has no `repository` object, so the script reads it once with `GET /repos/{owner}/{repo}`. It does not project or embed. The job workers of the service do that (section 10.4), the same way as for a real event. If the service is not running, the jobs wait in the `jobs` table. Because the events are in `webhook_events`, `scripts/rebuild-tables.py` keeps the backfilled pull requests.
+`--kind` is `all` (the default), `pull-requests`, `issues` or `links` (the recorded links: see section 10.10). The script saves each pull request as a synthetic `pull_request` event (the action is `backfill`, and the delivery ID is `backfill-{repository ID}-{number}-{time of the last update}`) and each issue as a synthetic `issues` event (the delivery ID is `backfill-issue-{repository ID}-{number}-{time of the last update}`). Each has one job, in one transaction. GitHub also puts the pull requests in the list of issues: the script leaves them out. An item of that list has no `repository` object, so the script reads it once with `GET /repos/{owner}/{repo}`. It does not project or embed. The job workers of the service do that (section 10.4), the same way as for a real event. If the service is not running, the jobs wait in the `jobs` table. Because the events are in `webhook_events`, `scripts/rebuild-tables.py` keeps the backfilled pull requests.
 
 - `INDEXER_DATABASE_URL` is required. `INDEXER_GITHUB_TOKEN` is optional: a public repository works without it, but GitHub then gives only 60 requests for each hour (a page has 100 pull requests). When GitHub says that the limit is reached, the script waits until the limit resets (for up to two minutes), and then stops with an error.
 - You can run the script again. A pull request that did not change keeps its delivery ID, so its event is saved once. It gets one more job, and the job does not embed it again because the hash of its text is the same.
@@ -800,7 +800,10 @@ curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true
 
 - The linked items come first, whatever their similarity, and have `link`: `closes` (the source pull request closes this issue), `closed_by` (this pull request closes the source issue) or `relates_to`. The `kind` and `state` fields filter them. A link to another repository is shown.
 - A closing keyword in the body of a pull request (`Closes #28`, `fixes owner/name#12`) makes a link, when the pull request targets the default branch. Keywords in code, in HTML comments and in commit messages are not read.
-- The links are in `item_links`. `uv run scripts/rebuild-tables.py --table links` makes them again from the events.
+- Links made by hand between a pull request and an issue come from `scripts/backfill.py OWNER/REPO --kind links`, and only with `INDEXER_GITHUB_TOKEN`. The same run reads the `relates_to` links of each issue. It saves a `links` event for each item with a change.
+- The webhook event `issue_relates_to` keeps the `relates_to` links current. Turn on this event in the webhook settings. A delivery for two repositories has only one of the issues and is ignored: backfill records that link.
+- The job kind `links` records these two events. The service needs no GitHub token.
+- The links are in `item_links`. `uv run scripts/rebuild-tables.py --table links` makes them again from the events (`pull_request`, `issue_relates_to` and `links`).
 
 #### The stored lists (ADR 0014)
 
