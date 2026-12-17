@@ -18,12 +18,23 @@ from indexer.adapters.outbound.related_pull_requests_store_postgres_adapter impo
     RelatedPullRequestsStorePostgresAdapter,
 )
 from indexer.domain.pull_request_search import IndexablePullRequest
-from indexer.domain.search import SearchHit
+from indexer.domain.search import ItemKind, SearchHit
 from indexer.ports.related_pull_requests_store import RelatedPullRequestsStore, StoredRelated
 
 
 def hit(id_: int, score: float = 0.5, rerank: float | None = 0.9) -> SearchHit:
-    return SearchHit(id_, id_, f"Title {id_}", "open", "gitsudo-io/indexer", score, "", "", rerank)
+    return SearchHit(
+        id_,
+        ItemKind.PULL_REQUEST,
+        id_,
+        f"Title {id_}",
+        "open",
+        "gitsudo-io/indexer",
+        score,
+        "",
+        "",
+        rerank,
+    )
 
 
 class Harness:
@@ -33,7 +44,7 @@ class Harness:
         self.store: RelatedPullRequestsStore = InMemoryRelatedPullRequestsStore()
 
     def load(self, documents: Sequence[SearchDocument]) -> None:
-        self.store.indexed = {d.pull_request_id for d in documents}  # pyright: ignore[reportAttributeAccessIssue]
+        self.store.indexed = {d.id for d in documents}  # pyright: ignore[reportAttributeAccessIssue]
 
     def call(self, call: Callable[[RelatedPullRequestsStore], Awaitable[Any]]) -> Any:
         return asyncio.run(call(self.store))
@@ -91,7 +102,7 @@ def test_a_saved_list_comes_back_in_rank_order_with_the_hash(harness: Harness) -
 
     assert stored is not None
     assert stored.content_hash == "h1"
-    assert [h.pull_request_id for h in stored.hits] == [3, 2]
+    assert [h.id for h in stored.hits] == [3, 2]
     assert [h.rerank_score for h in stored.hits] == [0.9, 0.1]
     assert stored.computed_at is not None
 
@@ -113,7 +124,7 @@ def test_a_second_save_replaces_the_list(harness: Harness) -> None:
     stored = harness.get(1)
 
     assert stored is not None
-    assert (stored.content_hash, [h.pull_request_id for h in stored.hits]) == ("h2", [3])
+    assert (stored.content_hash, [h.id for h in stored.hits]) == ("h2", [3])
 
 
 def test_a_list_without_a_rerank_score_keeps_none(harness: Harness) -> None:

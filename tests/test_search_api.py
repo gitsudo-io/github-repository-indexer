@@ -15,8 +15,8 @@ from pydantic import SecretStr
 
 from indexer.app import create_app
 from indexer.config import Settings
-from indexer.domain.search import SearchFilters, SearchMode
-from indexer.services.search_pull_requests import SearchPullRequests
+from indexer.domain.search import ItemKind, SearchFilters, SearchMode
+from indexer.services.search_items import SearchItems
 
 EMBEDDER = HashEmbedder(64)
 
@@ -49,21 +49,21 @@ class CountingEmbedder(HashEmbedder):
 def test_the_use_case_embeds_the_query_unless_the_mode_is_lexical() -> None:
     embedder = CountingEmbedder()
     backend = InMemorySearchBackend([document(1, "Add a webhook")])
-    use_case = SearchPullRequests(backend, embedder)
+    use_case = SearchItems(backend, embedder)
 
     asyncio.run(use_case.search("webhook", mode=SearchMode.LEXICAL))
     assert embedder.queries == []
 
     hits = asyncio.run(use_case.search("webhook", mode=SearchMode.HYBRID))
     assert embedder.queries == ["webhook"]
-    assert [hit.pull_request_id for hit in hits] == [1]
+    assert [hit.id for hit in hits] == [1]
 
 
 def test_the_use_case_passes_the_filters_and_the_limit() -> None:
     backend = InMemorySearchBackend(
         [document(i, "Add a webhook", state="closed" if i % 2 else "open") for i in range(1, 7)]
     )
-    use_case = SearchPullRequests(backend, EMBEDDER)
+    use_case = SearchItems(backend, EMBEDDER)
 
     hits = asyncio.run(use_case.search("webhook", filters=SearchFilters(state="closed"), limit=2))
 
@@ -85,7 +85,7 @@ def client() -> TestClient:
     app = create_app(
         Settings(github_webhook_secret=SecretStr("s"), database_url=None),
         delivery_store=object(),  # pyright: ignore[reportArgumentType]
-        search=SearchPullRequests(backend, EMBEDDER),
+        search=SearchItems(backend, EMBEDDER),
     )
     return TestClient(app)
 
@@ -146,3 +146,32 @@ def test_search_says_503_when_there_is_no_database() -> None:
 
     with TestClient(app) as client:
         assert client.post("/search", json={"query": "x"}).status_code == 503
+
+
+def test_search_covers_issues_by_default_and_kind_filters() -> None:
+    backend = InMemorySearchBackend(
+        [
+            document(1, "Add a webhook"),
+            document(2, "The webhook fails", kind=ItemKind.ISSUE),
+        ]
+    )
+    app = create_app(
+        Settings(github_webhook_secret=SecretStr("s"), database_url=None),
+        delivery_store=object(),  # pyright: ignore[reportArgumentType]
+        search=SearchItems(backend, EMBEDDER),
+    )
+    client = TestClient(app)
+
+    def results(**body: str) -> list[tuple[str, str]]:
+        response = client.post("/search", json={"query": "webhook", "mode": "lexical", **body})
+        assert response.status_code == 200
+        return sorted((r["kind"], r["url"]) for r in response.json()["results"])
+
+    issue = ("issue", "https://github.com/gitsudo-io/indexer/issues/2")
+    pull_request = ("pull_request", "https://github.com/gitsudo-io/indexer/pull/1")
+    assert results() == [issue, pull_request]
+    assert results(kind="issue") == [issue]
+    assert results(kind="pull_request") == [pull_request]
+    got = client.get("/search", params={"query": "webhook", "mode": "lexical", "kind": "issue"})
+    assert [r["kind"] for r in got.json()["results"]] == ["issue"]
+    assert client.post("/search", json={"query": "x", "kind": "commit"}).status_code == 422

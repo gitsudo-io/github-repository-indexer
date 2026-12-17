@@ -289,7 +289,7 @@ The foreign keys wait until the commit, so a table that other tables point to ca
 
 ## The search index
 
-The lexical index is a column of `pull_requests`. The embeddings are in `pull_request_search`, a projection of `pull_requests`, as `pull_requests` is a projection of the events. So the chain is: events, then `pull_requests`, then `pull_request_search`. We can delete the table and make it again from `pull_requests` at any time. The search queries (lexical, semantic and hybrid) and `/search` are not built yet. Today the embeddings are made and indexed.
+The lexical index is a column of `pull_requests`. The embeddings are in `pull_request_search`, a projection of `pull_requests`, as `pull_requests` is a projection of the events. So the chain is: events, then `pull_requests`, then `pull_request_search`. We can delete the table and make it again from `pull_requests` at any time. The issues have the same two parts (`issues.tsv` and `issue_search`). The view `items_index` shows both kinds as one set, and `/search` reads it (ADR 0013). An item is (`kind`, `id`).
 
 | Where | Column | Notes |
 | :-- | :-- | :-- |
@@ -322,13 +322,13 @@ flowchart LR
 | `BackfillPullRequests` | Use case (saves each old pull request as an event and a job) | `src/indexer/services/backfill_pull_requests.py` |
 | `BackfillIssues` | Use case (saves each old issue as an event and a job) | `src/indexer/services/backfill_issues.py` |
 | `scripts/backfill.py` | Composition root (a script; pull requests and issues) | `scripts/backfill.py` |
-| `SearchMode`, `SearchFilters`, `SearchHit` | Domain | `src/indexer/domain/search.py` |
+| `ItemKind`, `SearchMode`, `SearchFilters`, `SearchHit` | Domain | `src/indexer/domain/search.py` |
 | `SearchBackend` | Port (outbound) | `src/indexer/ports/search_backend.py` |
 | `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
 | `Reranker` | Port (outbound; scores a query and documents) | `src/indexer/ports/reranker.py` |
 | `RerankingSearchBackend` | A `SearchBackend` that reranks the results of another one | `src/indexer/services/reranking_search_backend.py` |
 | `RerankerQwen3Adapter` | Adapter (outbound; Qwen3-Reranker, yes/no probability) | `src/indexer/adapters/outbound/reranker_qwen3_adapter.py` |
-| `SearchPullRequests` | Use case (embeds the query, asks the backend) | `src/indexer/services/search_pull_requests.py` |
+| `SearchItems` | Use case (embeds the query, asks the backend) | `src/indexer/services/search_items.py` |
 | `GET` and `POST /search` | Adapter (inbound) | `src/indexer/search.py` |
 | `LabelledQuery`, `VariantReport`, recall, MRR, percentiles | Domain (the measures of a search) | `src/indexer/domain/evaluation.py` |
 | `EvaluateSearch`, `Variant` | Use case (runs the labelled queries on each variant) | `src/indexer/services/evaluate_search.py` |
@@ -341,4 +341,3 @@ A rebuild of `pull_requests` keeps the search rows, because embedding is slow. T
 - The service layer has one use case, `DeliveryProjector`. The listener still calls the `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
 - The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
-- No job queue and no search. They come in later stages.

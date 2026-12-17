@@ -1,13 +1,13 @@
 """`SearchBackend` adapter that searches with Postgres: `tsvector` and pgvector."""
 
 from collections.abc import Sequence
-from typing import LiteralString
+from typing import Any, LiteralString
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import vector_literal
-from indexer.domain.search import SearchFilters, SearchHit, SearchMode
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
 
 RRF_K = 60
 """The constant of reciprocal rank fusion: a result at rank `r` adds `1 / (RRF_K + r)`."""
@@ -15,21 +15,22 @@ RRF_K = 60
 MIN_CANDIDATES = 50
 """Each part of a hybrid search takes at least this many results before the fusion."""
 
-# The filters. They join the tables, so the search table holds no copy of names, state or labels.
-# A pull request must have all the labels of the filter. A filter with no label has no cost.
+# The filters. `items_index` (migration 0010) has the issues and the pull requests, with their
+# search data and the name of the repository. An item is (`kind`, `id`): `id` alone is not unique.
+# An item must have all the labels of the filter. A filter with no label has no cost.
+# `NOT MATERIALIZED` lets the planner use the GIN indexes of the two tables.
 CANDIDATES = """
-WITH candidates AS (
-    SELECT p.id, p.number, p.title, p.body, p.state, p.tsv, o.name || '/' || r.name AS repository
-    FROM pull_requests p
-    JOIN repositories r ON r.id = p.repository_id
-    JOIN repository_owners o ON o.id = r.owner_id
-    WHERE (%(repository)s::text IS NULL OR o.name || '/' || r.name = %(repository)s)
-      AND (%(state)s::text IS NULL OR p.state = %(state)s)
+WITH candidates AS NOT MATERIALIZED (
+    SELECT i.kind, i.id, i.number, i.title, i.body, i.state, i.tsv, i.embedding, i.repository
+    FROM items_index i
+    WHERE (%(repository)s::text IS NULL OR i.repository = %(repository)s)
+      AND (%(state)s::text IS NULL OR i.state = %(state)s)
+      AND (%(kind)s::text IS NULL OR i.kind = %(kind)s)
       AND (cardinality(%(labels)s::text[]) = 0 OR (
           SELECT count(DISTINCT l.name)
-          FROM pull_request_labels pl
-          JOIN labels l ON l.id = pl.label_id
-          WHERE pl.pull_request_id = p.id AND l.name = ANY(%(labels)s::text[])
+          FROM item_labels il
+          JOIN labels l ON l.id = il.label_id
+          WHERE il.kind = i.kind AND il.id = i.id AND l.name = ANY(%(labels)s::text[])
       ) = cardinality(%(labels)s::text[]))
 )
 """
@@ -38,29 +39,29 @@ QUERY = """
 , q AS (SELECT websearch_to_tsquery('english', %(query)s) AS query)
 """
 
-# Each part gives `id`, `score` and `rank` (1 is the best).
+# Each part gives `kind`, `id`, `score` and `rank` (1 is the best).
 LEXICAL = """
 lexical AS (
-    SELECT id, score, row_number() OVER (ORDER BY score DESC, id) AS rank
+    SELECT kind, id, score, row_number() OVER (ORDER BY score DESC, kind, id) AS rank
     FROM (
-        SELECT c.id, ts_rank_cd(c.tsv, q.query)::float8 AS score
+        SELECT c.kind, c.id, ts_rank_cd(c.tsv, q.query)::float8 AS score
         FROM candidates c, q
-        WHERE c.tsv @@ q.query
-        ORDER BY score DESC, c.id
+        WHERE c.tsv @@ (SELECT query FROM q)
+        ORDER BY score DESC, c.kind, c.id
         LIMIT %(k)s
     ) t
 )
 """
 
+# The distance is computed for each candidate: the order of a view cannot use the HNSW indexes.
 DENSE = """
 dense AS (
-    SELECT id, score, row_number() OVER (ORDER BY score DESC, id) AS rank
+    SELECT kind, id, score, row_number() OVER (ORDER BY score DESC, kind, id) AS rank
     FROM (
-        SELECT c.id, (1 - (s.embedding <=> %(vector)s::vector))::float8 AS score
+        SELECT c.kind, c.id, (1 - (c.embedding <=> %(vector)s::vector))::float8 AS score
         FROM candidates c
-        JOIN pull_request_search s ON s.pull_request_id = c.id
-        WHERE s.embedding IS NOT NULL
-        ORDER BY s.embedding <=> %(vector)s::vector, c.id
+        WHERE c.embedding IS NOT NULL
+        ORDER BY c.embedding <=> %(vector)s::vector, c.kind, c.id
         LIMIT %(k)s
     ) t
 )
@@ -68,22 +69,26 @@ dense AS (
 
 FUSED = """
 fused AS (
-    SELECT id, sum(1.0 / (%(rrf_k)s + rank))::float8 AS score
-    FROM (SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM dense) both_parts
-    GROUP BY id
+    SELECT kind, id, sum(1.0 / (%(rrf_k)s + rank))::float8 AS score
+    FROM (
+        SELECT kind, id, rank FROM lexical
+        UNION ALL
+        SELECT kind, id, rank FROM dense
+    ) both_parts
+    GROUP BY kind, id
 )
 """
 
 # `ts_headline` shows the words of the query in the body. With no match, it shows the start.
 SELECT_HITS = """
-SELECT c.id AS pull_request_id, c.number, c.title, c.state, c.repository, ranked.score,
+SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
        coalesce(c.body, '') AS body,
        ts_headline('english', coalesce(nullif(c.body, ''), c.title), q.query,
                    'MinWords=15, MaxWords=35, StartSel="", StopSel=""') AS snippet
 FROM ranked
-JOIN candidates c ON c.id = ranked.id
+JOIN candidates c ON c.kind = ranked.kind AND c.id = ranked.id
 CROSS JOIN q
-ORDER BY ranked.score DESC, c.id
+ORDER BY ranked.score DESC, c.kind, c.id
 LIMIT %(limit)s
 """
 
@@ -91,55 +96,55 @@ LIMIT %(limit)s
 # so `ts_headline` would show the part with the most of them: often the template of the pull
 # request ("Checklist", "Tests pass"), not its summary.
 SIMILAR_SELECT_HITS = """
-SELECT c.id AS pull_request_id, c.number, c.title, c.state, c.repository, ranked.score,
+SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
        coalesce(c.body, '') AS body,
        left(coalesce(nullif(c.body, ''), c.title), 200) AS snippet
 FROM ranked
-JOIN candidates c ON c.id = ranked.id
-ORDER BY ranked.score DESC, c.id
+JOIN candidates c ON c.kind = ranked.kind AND c.id = ranked.id
+ORDER BY ranked.score DESC, c.kind, c.id
 LIMIT %(limit)s
 """
 
 SQL: dict[SearchMode, LiteralString] = {
-    SearchMode.LEXICAL: f"{CANDIDATES}{QUERY}, {LEXICAL}, ranked AS (SELECT id, score FROM lexical)"
-    f"{SELECT_HITS}",
-    SearchMode.DENSE: f"{CANDIDATES}{QUERY}, {DENSE}, ranked AS (SELECT id, score FROM dense)"
-    f"{SELECT_HITS}",
+    SearchMode.LEXICAL: f"{CANDIDATES}{QUERY}, {LEXICAL}, "
+    f"ranked AS (SELECT kind, id, score FROM lexical){SELECT_HITS}",
+    SearchMode.DENSE: f"{CANDIDATES}{QUERY}, {DENSE}, "
+    f"ranked AS (SELECT kind, id, score FROM dense){SELECT_HITS}",
     SearchMode.HYBRID: f"{CANDIDATES}{QUERY}, {LEXICAL}, {DENSE}, {FUSED}, "
     f"ranked AS (SELECT * FROM fused){SELECT_HITS}",
 }
 
-# `similar`: the source pull request takes the place of the query. Its embedding is the vector.
-# Its words (the lexemes of its `tsv`) make a query with OR between them: `websearch_to_tsquery`
-# would need all the words, and would find nothing. The lexemes are quoted for `to_tsquery`
-# (a quote or a backslash in a lexeme is removed).
+# `similar`: the source takes the place of the query. Its embedding is the vector. Its words (the
+# lexemes of its `tsv`) make a query with OR between them: `websearch_to_tsquery` would need all
+# the words, and would find nothing. The lexemes are quoted for `to_tsquery` (a quote or a
+# backslash in a lexeme is removed).
 SOURCE = """
 , src AS (
-    SELECT p.id, s.embedding,
+    SELECT i.embedding,
            (SELECT to_tsquery('simple', string_agg(
                        chr(39) || translate(lexeme, chr(39) || chr(92), '') || chr(39), ' | '))
-            FROM unnest(tsvector_to_array(p.tsv)) AS lexeme) AS query
-    FROM pull_requests p
-    LEFT JOIN pull_request_search s ON s.pull_request_id = p.id
-    WHERE p.id = %(source)s
+            FROM unnest(tsvector_to_array(i.tsv)) AS lexeme) AS query
+    FROM items_index i
+    WHERE i.kind = %(source_kind)s AND i.id = %(source)s
 ),
 q AS (SELECT query FROM src)
 """
 
+NOT_SOURCE: LiteralString = "NOT (c.kind = %(source_kind)s AND c.id = %(source)s)"
+
 SIMILAR_LEXICAL = LEXICAL.replace(
-    "WHERE c.tsv @@ q.query", "WHERE c.tsv @@ q.query AND c.id <> %(source)s"
+    "WHERE c.tsv @@ (SELECT query FROM q)", f"WHERE c.tsv @@ (SELECT query FROM q) AND {NOT_SOURCE}"
 )
 
-SIMILAR_DENSE = """
+SIMILAR_DENSE = f"""
 dense AS (
-    SELECT id, score, row_number() OVER (ORDER BY score DESC, id) AS rank
+    SELECT kind, id, score, row_number() OVER (ORDER BY score DESC, kind, id) AS rank
     FROM (
-        SELECT c.id, (1 - (s.embedding <=> src.embedding))::float8 AS score
+        SELECT c.kind, c.id, (1 - (c.embedding <=> src.embedding))::float8 AS score
         FROM candidates c
-        JOIN pull_request_search s ON s.pull_request_id = c.id
         CROSS JOIN src
-        WHERE s.embedding IS NOT NULL AND src.embedding IS NOT NULL AND c.id <> %(source)s
-        ORDER BY s.embedding <=> src.embedding, c.id
+        WHERE c.embedding IS NOT NULL AND src.embedding IS NOT NULL AND {NOT_SOURCE}
+        ORDER BY c.embedding <=> src.embedding, c.kind, c.id
         LIMIT %(k)s
     ) t
 )
@@ -151,27 +156,29 @@ SIMILAR_SQL: LiteralString = (
 )
 
 GET_FROM = """
-SELECT p.id AS pull_request_id, p.number, p.title, p.state, o.name || '/' || r.name AS repository,
-       0.0::float8 AS score, p.title AS snippet, coalesce(p.body, '') AS body
-FROM pull_requests p
-JOIN repositories r ON r.id = p.repository_id
-JOIN repository_owners o ON o.id = r.owner_id
+SELECT i.kind, i.id, i.number, i.title, i.state, i.repository,
+       0.0::float8 AS score, i.title AS snippet, coalesce(i.body, '') AS body
+FROM items_index i
 """
-GET_SQL = GET_FROM + "WHERE o.name || '/' || r.name = %(repository)s AND p.number = %(number)s"
-GET_BY_ID_SQL = GET_FROM + "WHERE p.id = %(id)s"
+GET_SQL = GET_FROM + "WHERE i.repository = %(repository)s AND i.number = %(number)s"
+GET_BY_ID_SQL = GET_FROM + "WHERE i.kind = %(kind)s AND i.id = %(id)s"
+
+
+def to_hit(row: dict[str, Any]) -> SearchHit:
+    return SearchHit(**{**row, "kind": ItemKind(row["kind"])})
 
 
 class SearchBackendPostgresAdapter:
-    """Searches `pull_requests` and `pull_request_search`.
+    """Searches the view `items_index`: the issues and the pull requests.
 
-    - **lexical:** `websearch_to_tsquery` and `ts_rank_cd` on `pull_requests.tsv` (title weight A,
+    - **lexical:** `websearch_to_tsquery` and `ts_rank_cd` on the `tsv` columns (title weight A,
       body weight B). This is not BM25: the rank has no inverse document frequency.
     - **dense:** the cosine similarity of the embedding (`1 - (embedding <=> query)`).
     - **hybrid:** the best results of both, fused with reciprocal rank fusion (RRF), in one
       statement.
 
-    The filters run first, and the ranking runs on what is left. At this size the planner may
-    scan, and it does not need the HNSW index.
+    The filters run first, and the ranking runs on what is left. The dense part compares all the
+    candidates (it does not use the HNSW indexes), which is exact and fast at this size.
     """
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
@@ -193,6 +200,7 @@ class SearchBackendPostgresAdapter:
             "vector": None if vector is None else vector_literal(vector),
             "repository": filters.repository,
             "state": filters.state,
+            "kind": None if filters.kind is None else filters.kind.value,
             "labels": list(filters.labels),
             "limit": limit,
             "k": max(limit, MIN_CANDIDATES),
@@ -201,7 +209,7 @@ class SearchBackendPostgresAdapter:
         async with self._pool.connection() as connection:
             cursor = await connection.cursor(row_factory=dict_row).execute(SQL[mode], params)
             rows = await cursor.fetchall()
-        return [SearchHit(**row) for row in rows]
+        return [to_hit(row) for row in rows]
 
     async def get(self, repository: str, number: int) -> SearchHit | None:
         async with self._pool.connection() as connection:
@@ -209,21 +217,23 @@ class SearchBackendPostgresAdapter:
                 GET_SQL, {"repository": repository, "number": number}
             )
             row = await cursor.fetchone()
-        return None if row is None else SearchHit(**row)
+        return None if row is None else to_hit(row)
 
-    async def get_by_id(self, pull_request_id: int) -> SearchHit | None:
+    async def get_by_id(self, kind: ItemKind, item_id: int) -> SearchHit | None:
         async with self._pool.connection() as connection:
             cursor = await connection.cursor(row_factory=dict_row).execute(
-                GET_BY_ID_SQL, {"id": pull_request_id}
+                GET_BY_ID_SQL, {"kind": kind.value, "id": item_id}
             )
             row = await cursor.fetchone()
-        return None if row is None else SearchHit(**row)
+        return None if row is None else to_hit(row)
 
     async def similar(
-        self, pull_request_id: int, *, filters: SearchFilters, limit: int
+        self, kind: ItemKind, item_id: int, *, filters: SearchFilters, limit: int
     ) -> list[SearchHit]:
         params = {
-            "source": pull_request_id,
+            "source_kind": kind.value,
+            "source": item_id,
+            "kind": None if filters.kind is None else filters.kind.value,
             "repository": filters.repository,
             "state": filters.state,
             "labels": list(filters.labels),
@@ -234,4 +244,4 @@ class SearchBackendPostgresAdapter:
         async with self._pool.connection() as connection:
             cursor = await connection.cursor(row_factory=dict_row).execute(SIMILAR_SQL, params)
             rows = await cursor.fetchall()
-        return [SearchHit(**row) for row in rows]
+        return [to_hit(row) for row in rows]

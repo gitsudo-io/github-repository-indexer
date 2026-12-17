@@ -1,0 +1,22 @@
+# Labelled queries for the issues of yaml-schema/yaml-schema. A person has not checked these
+# labels yet. They tell which issues are relevant to each query (by the title and the start of the
+# description). A query also finds pull requests: use --kind issue to measure the issues only.
+# Run: scripts/evaluate-search.py eval/queries/yaml-schema-issues.yaml --kind issue --k 3
+repository: yaml-schema/yaml-schema
+queries:
+  - query: array items given as a tuple are not supported
+    relevant: [29]
+  - query: minimum and maximum of a number are not enforced
+    relevant: [31]
+  - query: error messages are hard to understand
+    relevant: [74]
+  - query: validate several files in one command
+    relevant: [75]
+  - query: publish releases automatically
+    relevant: [19, 85]
+  - query: allow more than one type for a property
+    relevant: [17]
+  - query: description and enum metadata for every type
+    relevant: [22, 24]
+  - query: documentation of the schema format
+    relevant: [59]

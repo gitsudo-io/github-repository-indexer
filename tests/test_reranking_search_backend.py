@@ -14,7 +14,7 @@ from indexer.services.reranking_search_backend import (
     MAX_BODY_CHARS,
     RerankingSearchBackend,
 )
-from indexer.services.search_pull_requests import SearchPullRequests
+from indexer.services.search_items import SearchItems
 
 EMBEDDER = HashEmbedder(64)
 
@@ -50,7 +50,7 @@ def test_the_reranker_changes_the_order_and_the_score_stays() -> None:
         ]
     )
     plain = search(RerankingSearchBackend(inner, FakeReranker()), "fix login bug cache")
-    assert [hit.pull_request_id for hit in plain] == [2, 1]
+    assert [hit.id for hit in plain] == [2, 1]
     assert plain[0].rerank_score == 1.0
     assert plain[1].rerank_score == 0.25
     assert plain[0].score != plain[0].rerank_score
@@ -83,14 +83,14 @@ def test_no_hits_give_no_results() -> None:
 # ---- the use case and the endpoint ----
 
 
-def make_use_case() -> SearchPullRequests:
+def make_use_case() -> SearchItems:
     inner = InMemorySearchBackend(
         [
             document(1, "cache cache", "nothing else"),
             document(2, "cache", "fix the login bug in the oauth flow"),
         ]
     )
-    return SearchPullRequests(inner, EMBEDDER, RerankingSearchBackend(inner, FakeReranker()))
+    return SearchItems(inner, EMBEDDER, RerankingSearchBackend(inner, FakeReranker()))
 
 
 def test_the_use_case_reranks_only_when_asked() -> None:
@@ -100,14 +100,14 @@ def test_the_use_case_reranks_only_when_asked() -> None:
     reranked = asyncio.run(use_case.search(query, mode=SearchMode.LEXICAL, rerank=True))
     plain = asyncio.run(use_case.search(query, mode=SearchMode.LEXICAL))
 
-    assert [hit.pull_request_id for hit in reranked] == [2, 1]
+    assert [hit.id for hit in reranked] == [2, 1]
     assert all(hit.rerank_score is not None for hit in reranked)
     assert all(hit.rerank_score is None for hit in plain)
 
 
 def test_the_use_case_without_a_reranker_never_reranks() -> None:
     inner = InMemorySearchBackend([document(1, "cache")])
-    use_case = SearchPullRequests(inner, EMBEDDER)
+    use_case = SearchItems(inner, EMBEDDER)
     hits = asyncio.run(use_case.search("cache", mode=SearchMode.LEXICAL, rerank=True))
     assert [hit.rerank_score for hit in hits] == [None]
 

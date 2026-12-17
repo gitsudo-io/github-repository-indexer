@@ -491,3 +491,26 @@ def test_an_issue_that_has_a_search_row_cannot_be_deleted_alone(conn: psycopg.Co
     conn.execute("INSERT INTO issue_search (issue_id, content_hash) VALUES (200, 'x')")
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         conn.execute("DELETE FROM issues WHERE id = 200")
+
+
+# ---- the views of the items (migration 0010) ----
+
+
+def test_items_index_shows_pull_requests_and_issues_with_their_labels(
+    conn: psycopg.Connection,
+) -> None:
+    add_pull_request_and_label(conn)
+    add_issue(conn, issue_id=100, number=2)  # the same ID as the pull request: another kind
+    conn.execute("INSERT INTO pull_request_labels VALUES (100, 5)")
+    conn.execute("INSERT INTO issue_labels VALUES (100, 5)")
+
+    items = conn.execute(
+        "SELECT kind, id, number, repository, embedding FROM items_index ORDER BY number"
+    ).fetchall()
+    labels = conn.execute("SELECT kind, id, label_id FROM item_labels ORDER BY kind").fetchall()
+
+    assert items == [
+        ("pull_request", 100, 1, "gitsudo-io/indexer", None),  # not indexed, and in the view
+        ("issue", 100, 2, "gitsudo-io/indexer", None),
+    ]
+    assert labels == [("issue", 100, 5), ("pull_request", 100, 5)]

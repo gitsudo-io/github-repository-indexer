@@ -15,7 +15,7 @@ from indexer.domain.issue_snapshot import IssueSnapshot
 from indexer.domain.job import BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
-from indexer.domain.search import SearchFilters, SearchHit, SearchMode
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
 from indexer.ports.job_handler import JobHandler
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
@@ -407,9 +407,9 @@ class FakeGitHubClient:
 
 @dataclass
 class SearchDocument:
-    """A pull request in `InMemorySearchBackend`, with the data that the filters use."""
+    """An item in `InMemorySearchBackend`, with the data that the filters use."""
 
-    pull_request_id: int
+    id: int
     number: int
     title: str
     body: str | None
@@ -417,6 +417,11 @@ class SearchDocument:
     repository: str
     labels: tuple[str, ...] = ()
     vector: list[float] | None = None
+    kind: ItemKind = ItemKind.PULL_REQUEST
+
+    @property
+    def key(self) -> tuple[ItemKind, int]:
+        return self.kind, self.id
 
 
 class InMemorySearchBackend:
@@ -442,38 +447,26 @@ class InMemorySearchBackend:
         if mode is not SearchMode.LEXICAL and vector is None:
             raise ValueError(f"The {mode} mode needs the vector of the query")
         candidates = [d for d in self.documents if self._matches(d, filters)]
-        lexical = self._rank({d.pull_request_id: self._lexical(d, query) for d in candidates})
+        lexical = self._rank({d.key: self._lexical(d, query) for d in candidates})
         dense = self._rank(
             {
-                d.pull_request_id: sum(a * b for a, b in zip(d.vector, vector or (), strict=True))
+                d.key: sum(a * b for a, b in zip(d.vector, vector or (), strict=True))
                 for d in candidates
                 if d.vector is not None and vector is not None
             }
         )
         if mode is SearchMode.LEXICAL:
-            scores = {id_: score for id_, (score, _) in lexical.items()}
+            scores = {key: score for key, (score, _) in lexical.items()}
         elif mode is SearchMode.DENSE:
-            scores = {id_: score for id_, (score, _) in dense.items()}
+            scores = {key: score for key, (score, _) in dense.items()}
         else:
             scores = {}
             for part in (lexical, dense):
-                for id_, (_, rank) in part.items():
-                    scores[id_] = scores.get(id_, 0.0) + 1.0 / (60 + rank)
-        by_id = {d.pull_request_id: d for d in candidates}
-        ordered = sorted(scores, key=lambda id_: (-scores[id_], id_))[:limit]
-        return [
-            SearchHit(
-                pull_request_id=id_,
-                number=by_id[id_].number,
-                title=by_id[id_].title,
-                state=by_id[id_].state,
-                repository=by_id[id_].repository,
-                score=scores[id_],
-                snippet=(by_id[id_].body or by_id[id_].title)[:200],
-                body=by_id[id_].body or "",
-            )
-            for id_ in ordered
-        ]
+                for key, (_, rank) in part.items():
+                    scores[key] = scores.get(key, 0.0) + 1.0 / (60 + rank)
+        by_key = {d.key: d for d in candidates}
+        ordered = sorted(scores, key=lambda key: (-scores[key], key))[:limit]
+        return [self._hit(by_key[key], scores[key]) for key in ordered]
 
     async def get(self, repository: str, number: int) -> SearchHit | None:
         for d in self.documents:
@@ -481,51 +474,48 @@ class InMemorySearchBackend:
                 return self._hit(d, 0.0)
         return None
 
-    async def get_by_id(self, pull_request_id: int) -> SearchHit | None:
+    async def get_by_id(self, kind: ItemKind, item_id: int) -> SearchHit | None:
         for d in self.documents:
-            if d.pull_request_id == pull_request_id:
+            if d.key == (kind, item_id):
                 return self._hit(d, 0.0)
         return None
 
     async def similar(
-        self, pull_request_id: int, *, filters: SearchFilters, limit: int
+        self, kind: ItemKind, item_id: int, *, filters: SearchFilters, limit: int
     ) -> list[SearchHit]:
-        source = next((d for d in self.documents if d.pull_request_id == pull_request_id), None)
+        source = next((d for d in self.documents if d.key == (kind, item_id)), None)
         if source is None:
             return []
         candidates = [
-            d
-            for d in self.documents
-            if d.pull_request_id != pull_request_id and self._matches(d, filters)
+            d for d in self.documents if d.key != source.key and self._matches(d, filters)
         ]
         words = set(f"{source.title} {source.body or ''}".lower().split())
         lexical = self._rank(
             {
-                d.pull_request_id: float(
-                    len(words & set(f"{d.title} {d.body or ''}".lower().split()))
-                )
+                d.key: float(len(words & set(f"{d.title} {d.body or ''}".lower().split())))
                 for d in candidates
             }
         )
         dense = self._rank(
             {
-                d.pull_request_id: sum(a * b for a, b in zip(d.vector, source.vector, strict=True))
+                d.key: sum(a * b for a, b in zip(d.vector, source.vector, strict=True))
                 for d in candidates
                 if d.vector is not None and source.vector is not None
             }
         )
-        scores: dict[int, float] = {}
+        scores: dict[tuple[ItemKind, int], float] = {}
         for part in (lexical, dense):
-            for id_, (_, rank) in part.items():
-                scores[id_] = scores.get(id_, 0.0) + 1.0 / (60 + rank)
-        by_id = {d.pull_request_id: d for d in candidates}
-        ordered = sorted(scores, key=lambda id_: (-scores[id_], id_))[:limit]
-        return [self._hit(by_id[id_], scores[id_]) for id_ in ordered]
+            for key, (_, rank) in part.items():
+                scores[key] = scores.get(key, 0.0) + 1.0 / (60 + rank)
+        by_key = {d.key: d for d in candidates}
+        ordered = sorted(scores, key=lambda key: (-scores[key], key))[:limit]
+        return [self._hit(by_key[key], scores[key]) for key in ordered]
 
     @staticmethod
     def _hit(document: SearchDocument, score: float) -> SearchHit:
         return SearchHit(
-            pull_request_id=document.pull_request_id,
+            id=document.id,
+            kind=document.kind,
             number=document.number,
             title=document.title,
             state=document.state,
@@ -540,6 +530,7 @@ class InMemorySearchBackend:
         return (
             (filters.repository is None or document.repository == filters.repository)
             and (filters.state is None or document.state == filters.state)
+            and (filters.kind is None or document.kind == filters.kind)
             and set(filters.labels) <= set(document.labels)
         )
 
@@ -550,10 +541,12 @@ class InMemorySearchBackend:
         return sum(2.0 * (word in title) + 1.0 * (word in body) for word in query.lower().split())
 
     @staticmethod
-    def _rank(scores: dict[int, float]) -> dict[int, tuple[float, int]]:
+    def _rank(
+        scores: dict[tuple[ItemKind, int], float],
+    ) -> dict[tuple[ItemKind, int], tuple[float, int]]:
         """Keep the positive scores, and give each one its rank (1 is the best)."""
-        positive = sorted(((s, i) for i, s in scores.items() if s > 0), key=lambda x: (-x[0], x[1]))
-        return {id_: (score, rank) for rank, (score, id_) in enumerate(positive, start=1)}
+        positive = sorted(((s, k) for k, s in scores.items() if s > 0), key=lambda x: (-x[0], x[1]))
+        return {key: (score, rank) for rank, (score, key) in enumerate(positive, start=1)}
 
 
 class InMemoryRelatedPullRequestsStore:

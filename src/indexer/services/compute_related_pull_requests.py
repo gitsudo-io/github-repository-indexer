@@ -4,6 +4,7 @@ import logging
 from collections.abc import Sequence
 
 from indexer.domain.job import BatchResult, Job
+from indexer.domain.search import ItemKind
 from indexer.ports.related_pull_requests_store import RelatedPullRequestsStore
 from indexer.ports.search_backend import SearchBackend
 from indexer.services.find_related_pull_requests import (
@@ -55,7 +56,7 @@ class ComputeRelatedPullRequests:
 
     async def compute(self, pull_request_id: int, *, force: bool = False) -> bool:
         """Compute and save the list. Give False when it did nothing (the list was current)."""
-        source = await self._backend.get_by_id(pull_request_id)
+        source = await self._backend.get_by_id(ItemKind.PULL_REQUEST, pull_request_id)
         if source is None:
             logger.warning("Pull request %s: not found, no related pull requests", pull_request_id)
             return False
