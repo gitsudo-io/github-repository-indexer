@@ -805,6 +805,16 @@ curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true
 - The job kind `links` records these two events. The service needs no GitHub token.
 - The links are in `item_links`. `uv run scripts/rebuild-tables.py --table links` makes them again from the events (`pull_request`, `issue_relates_to` and `links`).
 
+#### The golden dataset of links
+
+`eval/links/*.yaml` has the links that GitHub records for a public repository. `uv run scripts/export-links.py OWNER/REPO` writes the file (it needs `INDEXER_GITHUB_TOKEN`). To measure how well the similarity search finds these pairs, without the boost of the recorded links:
+
+```sh
+uv run --extra embedding scripts/evaluate-related.py eval/links/yaml-schema--yaml-schema.yaml
+```
+
+The script gives recall@10 and MRR over both directions of each link, with the reranker off and on.
+
 #### The stored lists (ADR 0014)
 
 - The default request is: the repository of the source, both kinds, 20 candidates, reranked, the best 10. Its list is stored with the hash of the text of the source. The route uses the stored list only if that hash is the hash of the current text. The response has `cached: true` then. Any other request is computed at once, with `cached: false`.

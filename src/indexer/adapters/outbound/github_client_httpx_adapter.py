@@ -26,14 +26,14 @@ MAX_TRIES = 3
 RELATES_TO_API_VERSION = "2026-03-10"
 """The API version that has the "relates to" links. The other requests use an older one."""
 
-MANUAL_LINKS_QUERY = """
-query($owner: String!, $name: String!, $after: String) {
+CLOSING_LINKS_QUERY = """
+query($owner: String!, $name: String!, $after: String, $manual: Boolean!) {
   repository(owner: $owner, name: $name) {
     pullRequests(first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number
-        closingIssuesReferences(first: 50, userLinkedOnly: true) {
+        closingIssuesReferences(first: 50, userLinkedOnly: $manual) {
           nodes { number repository { nameWithOwner } }
         }
       }
@@ -122,14 +122,19 @@ class GitHubClientHttpxAdapter:
             raise GitHubError(f"GitHub gave {type(data).__name__}, and not an object")
         return data
 
-    async def list_manual_closing_links(
-        self, owner: str, repository: str
+    async def list_closing_links(
+        self, owner: str, repository: str, *, manual_only: bool = False
     ) -> AsyncGenerator[tuple[int, list[tuple[str, int]]]]:
         after: str | None = None
         while True:
             body = {
-                "query": MANUAL_LINKS_QUERY,
-                "variables": {"owner": owner, "name": repository, "after": after},
+                "query": CLOSING_LINKS_QUERY,
+                "variables": {
+                    "owner": owner,
+                    "name": repository,
+                    "after": after,
+                    "manual": manual_only,
+                },
             }
             response = await self._send(
                 partial(self._client.post, "/graphql", json=body, headers=self._headers)

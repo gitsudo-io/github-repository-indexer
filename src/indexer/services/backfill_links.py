@@ -45,7 +45,9 @@ class BackfillLinks:
 
         found: dict[tuple[int, LinkType], set[Target]] = {}
         if self._manual:
-            async for number, targets in self._github.list_manual_closing_links(owner, repository):
+            async for number, targets in self._github.list_closing_links(
+                owner, repository, manual_only=True
+            ):
                 found[number, LinkType.CLOSES] = {(r.lower(), n) for r, n in targets}
         async for issue in self._github.list_issues(owner, repository):
             number = issue["number"]
