@@ -30,4 +30,4 @@ Short records of the design decisions that are hard to change, or that a new rea
 | [0012](0012-issues-have-their-own-tables-and-share-the-infrastructure.md) | Issues have their own tables and services, and share the infrastructure | Accepted |
 | [0013](0013-one-search-for-issues-and-pull-requests.md) | One search for issues and pull requests, over a view | Accepted |
 | [0014](0014-related-lists-cover-both-kinds-and-are-refreshed.md) | Related lists cover both kinds, and a change refreshes its neighbours | Accepted |
-| [0015](0015-recorded-links-come-first-in-find-related.md) | Recorded links come first in find-related | Draft |
+| [0015](0015-recorded-links-come-first-in-find-related.md) | Recorded links come first in find-related | Accepted |

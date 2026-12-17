@@ -1,6 +1,6 @@
 # 0015. Recorded links come first in find-related
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-16
 
 ## Context
