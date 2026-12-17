@@ -813,7 +813,7 @@ curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true
 uv run --extra embedding scripts/evaluate-related.py eval/links/yaml-schema--yaml-schema.yaml
 ```
 
-The script gives recall@10 and MRR over both directions of each link, with the reranker off and on.
+The script gives recall@10 and MRR over both directions of each link, with the reranker off and on. The search covers the repository of the source, and all repositories for a link between two repositories. `uv run scripts/check-repo-has-relationships.py OWNER/REPO` shows whether a repository has links to add, without the database.
 
 #### The stored lists (ADR 0014)
 

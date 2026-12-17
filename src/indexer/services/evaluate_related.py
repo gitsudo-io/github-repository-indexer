@@ -41,9 +41,14 @@ async def evaluate_related(
     """
     directions: list[Direction] = []
     for link in links:
+        # `/find-related` searches the repository of the source. A link between two repositories
+        # can only be found by a search of all of them.
+        across = link.source.rsplit("#", 1)[0].lower() != link.target.rsplit("#", 1)[0].lower()
         for source, target in ((link.source, link.target), (link.target, link.source)):
             repository, number = source.rsplit("#", 1)
-            hits = await finder.find(repository, int(number), limit=LIMIT, rerank=rerank)
+            hits = await finder.find(
+                repository, int(number), any_repository=across, limit=LIMIT, rerank=rerank
+            )
             keys = [f"{h.repository}#{h.number}".lower() for h in hits or []]
             rank = keys.index(target.lower()) + 1 if target.lower() in keys else None
             directions.append(Direction(source, target, rank))
