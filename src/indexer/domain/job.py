@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from indexer.domain.delivery import Delivery
+from indexer.domain.search import ItemKind
 
 PULL_REQUEST_JOB = "pull_request"
 """The kind of a job that projects and indexes a pull request. Its key is the pull request ID."""
@@ -13,8 +14,14 @@ ISSUE_JOB = "issue"
 """The kind of a job that projects and indexes an issue. Its key is the issue ID."""
 
 RELATED_JOB = "related"
-"""The kind of a job that computes the related pull requests of a pull request (its ID is the key).
-It runs after the pull request was indexed, and only when its title or body changed."""
+"""The kind of a job that computes the related items of a pull request (its ID is the key)."""
+
+ISSUE_RELATED_JOB = "issue_related"
+"""The kind of a job that computes the related items of an issue (its ID is the key)."""
+
+RELATED_JOBS = {ItemKind.PULL_REQUEST: RELATED_JOB, ItemKind.ISSUE: ISSUE_RELATED_JOB}
+"""The related job of each kind of item. Such a job runs after the item was indexed, when its
+title or body changed. It can also come from another item (a refresh job, see ADR 0014)."""
 
 
 @dataclass(frozen=True, slots=True)

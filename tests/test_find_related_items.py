@@ -1,4 +1,4 @@
-"""`FindRelatedPullRequests`, with a fake backend and a fake reranker."""
+"""`FindRelatedItems`, with a fake backend and a fake reranker."""
 
 import asyncio
 from collections.abc import Sequence
@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from fakes import FakeReranker, HashEmbedder, InMemorySearchBackend, SearchDocument
 
 from indexer.domain.search import SearchFilters, SearchHit
-from indexer.services.find_related_pull_requests import FindRelatedPullRequests
+from indexer.services.find_related_items import FindRelatedItems
 
 EMBEDDER = HashEmbedder(64)
 
@@ -24,9 +24,7 @@ DOCUMENTS = [
 ]
 
 
-def find(
-    service: FindRelatedPullRequests, number: int = 1, **kwargs: object
-) -> list[SearchHit] | None:
+def find(service: FindRelatedItems, number: int = 1, **kwargs: object) -> list[SearchHit] | None:
     return asyncio.run(service.find("a/one", number, **kwargs))  # pyright: ignore[reportArgumentType]
 
 
@@ -47,13 +45,13 @@ class RecordingReranker(FakeReranker):
 
 
 def test_an_unknown_pull_request_gives_none() -> None:
-    service = FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS), FakeReranker())
+    service = FindRelatedItems(InMemorySearchBackend(DOCUMENTS), FakeReranker())
 
     assert find(service, 99) is None
 
 
 def test_it_searches_the_repository_of_the_pull_request_by_default() -> None:
-    service = FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS))
+    service = FindRelatedItems(InMemorySearchBackend(DOCUMENTS))
 
     assert 4 not in numbers(find(service))
     assert 4 in numbers(find(service, any_repository=True))
@@ -61,13 +59,13 @@ def test_it_searches_the_repository_of_the_pull_request_by_default() -> None:
 
 
 def test_it_never_gives_the_pull_request_itself() -> None:
-    service = FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS), FakeReranker())
+    service = FindRelatedItems(InMemorySearchBackend(DOCUMENTS), FakeReranker())
 
     assert 1 not in numbers(find(service))
 
 
 def test_without_a_reranker_the_order_of_the_search_stays() -> None:
-    service = FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS))
+    service = FindRelatedItems(InMemorySearchBackend(DOCUMENTS))
 
     hits = find(service)
 
@@ -75,15 +73,13 @@ def test_without_a_reranker_the_order_of_the_search_stays() -> None:
     assert numbers(hits)[0] == 3
     assert all(hit.rerank_score is None for hit in hits)
     assert numbers(
-        find(
-            FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS), FakeReranker()), rerank=False
-        )
+        find(FindRelatedItems(InMemorySearchBackend(DOCUMENTS), FakeReranker()), rerank=False)
     ) == numbers(hits)
 
 
 def test_the_reranker_sorts_the_candidates_and_sets_the_rerank_score() -> None:
     reranker = RecordingReranker()
-    service = FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS), reranker)
+    service = FindRelatedItems(InMemorySearchBackend(DOCUMENTS), reranker)
 
     hits = find(service)
 
@@ -97,7 +93,7 @@ def test_the_reranker_sorts_the_candidates_and_sets_the_rerank_score() -> None:
 
 def test_the_limit_and_the_candidates_are_honoured() -> None:
     reranker = RecordingReranker()
-    service = FindRelatedPullRequests(InMemorySearchBackend(DOCUMENTS), reranker)
+    service = FindRelatedItems(InMemorySearchBackend(DOCUMENTS), reranker)
 
     hits = find(service, limit=1, candidates=2)
 

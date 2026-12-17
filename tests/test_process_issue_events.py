@@ -3,18 +3,20 @@
 import asyncio
 import json
 from collections.abc import Sequence
+from datetime import timedelta
 
 from fakes import (
     HashEmbedder,
     InMemoryDeliveryStore,
     InMemoryIssueProjection,
     InMemoryIssueSearchIndex,
+    InMemoryJobQueue,
 )
 from payloads import issue_payload
 
 from indexer.domain.delivery import Delivery
 from indexer.domain.issue_snapshot import IssueSnapshot
-from indexer.domain.job import ISSUE_JOB, Job
+from indexer.domain.job import ISSUE_JOB, ISSUE_RELATED_JOB, Job
 from indexer.services.process_issue_events import ProcessIssueEvents
 
 
@@ -47,7 +49,10 @@ class Setup:
         self.projection = projection or InMemoryIssueProjection()
         self.index = InMemoryIssueSearchIndex(self.projection)
         self.embedder = SpyEmbedder()
-        self.use_case = ProcessIssueEvents(self.store, self.projection, self.index, self.embedder)
+        self.queue = InMemoryJobQueue()
+        self.use_case = ProcessIssueEvents(
+            self.store, self.projection, self.index, self.embedder, self.queue
+        )
         self._next_job = 0
 
     def job(self, payload: object, delivery_id: str, key: int | None = None) -> Job:
@@ -190,3 +195,18 @@ def test_a_pull_request_event_is_not_an_issue_event() -> None:
 
     assert result.done == (1,)  # a job that cannot be read is done
     assert setup.projection.issues == {}
+
+
+def test_only_a_new_or_changed_text_adds_an_issue_related_job() -> None:
+    setup = Setup()
+
+    def added() -> list[tuple[str, int]]:
+        jobs = setup.queue.claim(100, timedelta(minutes=1))
+        setup.queue.complete([job.id for job in jobs])
+        return [(job.kind, job.key) for job in jobs]
+
+    setup.process(setup.job(issue_payload(issue_id=5, title="New"), "d-1"))
+    assert added() == [(ISSUE_RELATED_JOB, 5)]
+
+    setup.process(setup.job(issue_payload(issue_id=5, title="New", labels=["bug"]), "d-2"))
+    assert added() == []

@@ -1,7 +1,7 @@
-"""`/find-related`: find the pull requests that are related to one pull request.
+"""`/find-related`: find the issues and pull requests that are related to one of them.
 
 This module is an inbound adapter: it turns the HTTP request into a call of the use case
-`FindRelatedPullRequests`. The composition root, `create_app`, picks the use case.
+`FindRelatedItems`. The composition root, `create_app`, picks the use case.
 """
 
 from typing import Annotated, Literal
@@ -10,11 +10,11 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel
 
 from indexer.domain.search import SearchFilters
-from indexer.search import MAX_LIMIT, SearchResult, to_result
-from indexer.services.find_related_pull_requests import (
+from indexer.search import MAX_LIMIT, Kind, SearchResult, to_kind, to_result
+from indexer.services.find_related_items import (
     CACHED_CANDIDATES,
     CACHED_LIMIT,
-    FindRelatedPullRequests,
+    FindRelatedItems,
 )
 
 router = APIRouter(tags=["find-related"])
@@ -37,15 +37,19 @@ async def find_related(
     number: int,
     state: Annotated[
         Literal["open", "closed"] | None,
-        Query(description="Keep only the pull requests in this state. Default: all states."),
+        Query(description="Keep only the items in this state. Default: all states."),
     ] = None,
+    kind: Annotated[
+        Kind,
+        Query(description="`all` (the default) gives issues and pull requests."),
+    ] = "all",
     limit: Annotated[
         int,
         Query(
             ge=1,
             le=MAX_LIMIT,
             description=(
-                "How many pull requests to return: the first `limit` after the candidates are"
+                "How many results to return: the first `limit` after the candidates are"
                 " ordered. It does not change the cost, because the reranker has already scored"
                 " all the candidates. It cannot give more results than `candidates`."
             ),
@@ -57,7 +61,7 @@ async def find_related(
             ge=1,
             le=MAX_LIMIT,
             description=(
-                "How many pull requests the search takes before the reranker orders them. A"
+                "How many items the search takes before the reranker orders them. A"
                 " bigger number lets a good match that the search ranked low reach the top, but"
                 " the reranker takes more time (about 4 s for 20, 10 to 20 s for 50)."
             ),
@@ -65,11 +69,7 @@ async def find_related(
     ] = DEFAULT_CANDIDATES,
     any_repository: Annotated[
         bool,
-        Query(
-            description=(
-                "Search all repositories. Default: only the repository of the pull request."
-            )
-        ),
+        Query(description=("Search all repositories. Default: only the repository of the source.")),
     ] = False,
     rerank: Annotated[
         bool,
@@ -81,27 +81,29 @@ async def find_related(
         ),
     ] = True,
 ) -> FindRelatedResponse:
-    """Give the pull requests that are most like `owner/repository#number`, the best first.
+    """Give the items that are most like the issue or pull request `owner/repository#number`.
 
-    The default request (the repository of the pull request, no `state`, `rerank`, the default
-    `candidates`, and `limit` of 10 or less) is answered from the list that a job computed when
-    the title or the body last changed, if there is one that is current: `cached` is then true.
-    Any other request is computed now.
+    The number is an issue or a pull request. `kind` limits the results to one kind.
+
+    The default request (the repository of the source, `kind=all`, no `state`, `rerank`, the default
+    `candidates`, and `limit` of 10 or less) is answered from the list that a job computed (when
+    the item changed, or when a related item changed), if there is one that is current: `cached` is
+    then true. Any other request is computed now.
 
     The search uses the stored embedding and the words of the pull request. With `rerank` (the
     default), a reranker puts the best `candidates` in a better order: it takes a few seconds, and
     the results are sorted by `rerank_score`. Without it, they are in the order of `score`.
 
-    Only the repository of the pull request is searched, unless `any_repository` is true. `state`
-    keeps only the open or the closed pull requests. The answer is 404 when the pull request is
-    not indexed.
+    Only the repository of the source is searched, unless `any_repository` is true. `state`
+    keeps only the open or the closed items. The answer is 404 when the number is not indexed.
     """
-    service: FindRelatedPullRequests | None = request.app.state.find_related
+    service: FindRelatedItems | None = request.app.state.find_related
     if service is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Find-related needs the database")
     default_request = (
         not any_repository
         and state is None
+        and kind == "all"
         and rerank
         and candidates == DEFAULT_CANDIDATES
         and limit <= CACHED_LIMIT
@@ -113,7 +115,7 @@ async def find_related(
     hits = await service.find(
         f"{owner}/{repository}",
         number,
-        filters=SearchFilters(state=state),
+        filters=SearchFilters(state=state, kind=to_kind(kind)),
         any_repository=any_repository,
         limit=limit,
         candidates=candidates,
