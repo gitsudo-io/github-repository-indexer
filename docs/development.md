@@ -213,6 +213,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `scripts/index-issues.py` | Embeds the issues and fills `issue_search`. See section 10.3 |
 | `scripts/compute-related.py` | Computes the related lists that are missing or old. See section 10.10 |
+| `scripts/refresh-word-stats.py` | Counts how common each word is in each repository, into `word_stats` (`ndoc`, `nentry`) and `word_stats_repositories` (the number of items). Run it by hand: `uv run scripts/refresh-word-stats.py [OWNER/REPO]` |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
