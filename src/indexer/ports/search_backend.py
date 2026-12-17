@@ -44,8 +44,9 @@ class SearchBackend(Protocol):
         """Give at most `limit` items that are like the given one, the best first.
 
         `filters.kind` is the kind of the results, not of the source. The result never has the
-        source itself. The search uses the stored embedding (it does not embed again) and the
-        words of the source, fused as in a hybrid search. A source with no embedding finds only by
-        words. An unknown source gives an empty list.
+        source itself. The search compares the stored embedding of the source (it does not embed
+        again), and the score is the cosine similarity. For a source with no embedding, the search
+        is by some of its words, and the score is not a similarity. An unknown source gives an
+        empty list.
         """
         ...

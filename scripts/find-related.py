@@ -5,8 +5,8 @@ Usage: uv run --extra embedding scripts/find-related.py gitsudo-io/github-reposi
        uv run scripts/find-related.py owner/name#7 --no-rerank
 
 The script reads the database directly (INDEXER_DATABASE_URL). The service does not need to run.
-It prints the order of the search (the stored embedding and the words of the pull request, fused
-with RRF), and then the order of the reranker, with the time of each step. The reranker reads the
+It prints the order of the search (the cosine similarity of the stored embeddings), and then
+the order of the reranker, with the time of each step. The reranker reads the
 title and the start of the body of the pull request and of each candidate. The first run loads
 the model (Qwen3-Reranker-0.6B), and can download it.
 

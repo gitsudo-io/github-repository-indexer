@@ -93,9 +93,10 @@ async def find_related(
     Recorded links come first, whatever their similarity, and have `link`: `closes`, `closed_by`
     or `relates_to`.
 
-    The search uses the stored embedding and the words of the pull request. With `rerank` (the
-    default), a reranker puts the best `candidates` in a better order: it takes a few seconds, and
-    the results are sorted by `rerank_score`. Without it, they are in the order of `score`.
+    The search compares the stored embedding of the source with those of the others. With
+    `rerank` (the default), a reranker puts the best `candidates` in a better order: it takes a
+    few seconds, and the results are sorted by `rerank_score`. Without it, they are in the order
+    of `score`.
 
     Only the repository of the source is searched, unless `any_repository` is true. `state`
     keeps only the open or the closed items. The answer is 404 when the number is not indexed.
