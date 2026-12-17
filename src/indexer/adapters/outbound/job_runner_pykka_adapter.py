@@ -1,9 +1,8 @@
 """`JobRunner` adapter that uses Pykka actors. This is the only module that imports Pykka.
 
-One `_Dispatcher` actor claims the jobs. It gives the jobs of each key (a kind and a key) to a
-`_Worker` actor chosen by a stable hash of the key, so a key always goes to the same worker, and a
-worker does its batches one after the other. The order and the exclusion between processes come
-from the claim rules of the queue (ADR 0008), not from the actors.
+One `_Dispatcher` actor claims the jobs, only when a `_Worker` actor is free, and gives it the
+whole claim as one batch (ADR 0016). So no job waits in a mailbox while its lease runs out. The
+order and the exclusion come from the claim rules of the queue (ADR 0008), not from the actors.
 
 An actor must not raise from `on_receive`: Pykka would stop it. So each handler here catches its
 errors, writes them in the log, and goes on.
@@ -13,8 +12,7 @@ import asyncio
 import contextlib
 import logging
 import threading
-import zlib
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 
 import pykka
@@ -39,13 +37,13 @@ class _Worker(pykka.ThreadingActor):
         queue: JobQueue,
         handler_factory: JobHandlerFactory,
         settings: JobRunnerSettings,
-        notify: Callable[[], None],
+        free: Callable[[pykka.ActorRef], None],
     ) -> None:
         super().__init__()
         self._queue = queue
         self._handler_factory = handler_factory
         self._settings = settings
-        self._notify = notify
+        self._free = free
         self._loop: asyncio.AbstractEventLoop | None = None
         self._context = None
         self._handlers: JobHandlers | None = None
@@ -83,7 +81,7 @@ class _Worker(pykka.ThreadingActor):
                 self._queue.release(failed, self._settings.retry_delay)
         except Exception:
             logger.exception("Could not save the result of a batch. The lease will end.")
-        self._notify()
+        self._free(self.actor_ref)
 
     def _run(self, kind: str, jobs: list[Job]) -> BatchResult:
         """Give the jobs of one kind to their handler. A failure fails all of them."""
@@ -100,7 +98,7 @@ class _Worker(pykka.ThreadingActor):
 
 
 class _Dispatcher(pykka.ThreadingActor):
-    """Claims the jobs and gives each key to its worker."""
+    """Claims the jobs for the workers that are free."""
 
     def __init__(
         self,
@@ -110,7 +108,7 @@ class _Dispatcher(pykka.ThreadingActor):
     ) -> None:
         super().__init__()
         self._queue = queue
-        self._workers = list(workers)
+        self._idle = deque(workers)
         self._settings = settings
         self._claim_pending = False
         self._timers: set[threading.Timer] = set()
@@ -122,9 +120,12 @@ class _Dispatcher(pykka.ThreadingActor):
         for timer in list(self._timers):
             timer.cancel()
 
-    def on_receive(self, message: str) -> None:
+    def on_receive(self, message: str | pykka.ActorRef) -> None:
         try:
-            if message == POLL:
+            if isinstance(message, pykka.ActorRef):  # this worker finished its batch
+                self._idle.append(message)
+                self._wake()
+            elif message == POLL:
                 self._arm(self._settings.poll_interval.total_seconds(), POLL)
                 self._wake()
             elif message == WAKE:
@@ -141,23 +142,18 @@ class _Dispatcher(pykka.ThreadingActor):
             self._arm(self._settings.debounce.total_seconds(), CLAIM)
 
     def _claim(self) -> None:
+        """Claim one batch for each free worker, while there are jobs."""
         self._claim_pending = False
-        jobs = self._queue.claim(self._settings.max_keys, self._settings.lease)
-        if not jobs:
-            return
-        by_key: dict[tuple[str, int], list[Job]] = defaultdict(list)
-        for job in jobs:
-            by_key[(job.kind, job.key)].append(job)
-        for (kind, key), key_jobs in by_key.items():
-            # A stable number, so that a key always goes to the same worker.
-            worker = zlib.crc32(f"{kind}:{key}".encode()) % len(self._workers)
+        while self._idle:
+            jobs = self._queue.claim(self._settings.max_keys, self._settings.lease)
+            if not jobs:
+                return
+            worker = self._idle.popleft()
             try:
-                self._workers[worker].tell(key_jobs)
+                worker.tell(jobs)
             except pykka.ActorDeadError:
-                logger.error("The worker for %s %s is not running", kind, key)
-                self._queue.release([job.id for job in key_jobs], self._settings.retry_delay)
-        # More keys can be waiting: look again at once. Keys that run now are not given twice.
-        self.actor_ref.tell(CLAIM)
+                logger.error("A worker is not running")
+                self._queue.release([job.id for job in jobs], self._settings.retry_delay)
 
     def _arm(self, seconds: float, message: str) -> None:
         def send() -> None:
@@ -190,7 +186,7 @@ class JobRunnerPykkaAdapter:
         if self._dispatcher is not None:
             raise RuntimeError("The runner is already started.")
         self._workers = [
-            _Worker.start(self._queue, self._handler_factory, self._settings, self.notify)
+            _Worker.start(self._queue, self._handler_factory, self._settings, self._free)
             for _ in range(self._settings.workers)
         ]
         self._dispatcher = _Dispatcher.start(self._queue, self._workers, self._settings)
@@ -202,6 +198,13 @@ class JobRunnerPykkaAdapter:
             return
         with contextlib.suppress(pykka.ActorDeadError):
             dispatcher.tell(WAKE)
+
+    def _free(self, worker: pykka.ActorRef) -> None:
+        dispatcher = self._dispatcher
+        if dispatcher is None:
+            return
+        with contextlib.suppress(pykka.ActorDeadError):
+            dispatcher.tell(worker)
 
     def stop(self) -> None:
         dispatcher, self._dispatcher = self._dispatcher, None

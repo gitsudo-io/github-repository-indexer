@@ -1,6 +1,6 @@
 # 0009. Pykka actors run the jobs, behind a port
 
-- Status: Accepted
+- Status: Accepted (the routing of keys is superseded by [0016](0016-claim-jobs-only-for-a-free-worker.md))
 - Date: 2026-12-14
 
 ## Context

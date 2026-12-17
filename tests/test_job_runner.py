@@ -3,7 +3,6 @@
 import asyncio
 import threading
 import time
-from collections import defaultdict
 from collections.abc import AsyncGenerator, Callable, Generator, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -30,7 +29,6 @@ class RecordingHandler:
 
     def __init__(self, *, pause: float = 0.0, fail_first: str | None = None) -> None:
         self.batches: list[list[int]] = []
-        self.threads: dict[int, set[str]] = defaultdict(set)
         self.overlap = False
         self._active: set[int] = set()
         self._pause = pause
@@ -45,8 +43,6 @@ class RecordingHandler:
             self._active |= keys
             self.batches.append([job.id for job in jobs])
             first = len(self.batches) == 1
-            for key in keys:
-                self.threads[key].add(threading.current_thread().name)
         await asyncio.sleep(self._pause)
         with self._lock:
             self._active -= keys
@@ -146,7 +142,7 @@ def test_the_debounce_makes_one_batch_of_a_burst_for_one_key(
     assert handler.batches == [[1, 2, 3]]
 
 
-def test_a_key_is_never_run_twice_at_once_and_always_on_the_same_worker(
+def test_a_key_is_never_run_twice_at_once(
     queue: InMemoryJobQueue, runners: list[JobRunnerPykkaAdapter]
 ) -> None:
     handler = RecordingHandler(pause=0.01)
@@ -165,7 +161,29 @@ def test_a_key_is_never_run_twice_at_once_and_always_on_the_same_worker(
     wait_until(lambda: all_done(queue, 40))
 
     assert not handler.overlap
-    assert all(len(names) == 1 for names in handler.threads.values())
+
+
+def test_jobs_are_claimed_only_when_a_worker_is_free(
+    queue: InMemoryJobQueue, runners: list[JobRunnerPykkaAdapter]
+) -> None:
+    handler = RecordingHandler(pause=0.3)
+    settings = JobRunnerSettings(
+        workers=2,
+        max_keys=2,
+        debounce=timedelta(milliseconds=5),
+        poll_interval=timedelta(milliseconds=20),
+        retry_delay=timedelta(0),
+    )
+    for key in range(10):
+        queue.enqueue(KIND, key, delivery_id=f"d-{key}")
+
+    start(runners, queue, handler, settings)
+    wait_until(lambda: len(handler.batches) == 2)
+    time.sleep(0.1)  # some polls, while both workers are busy
+
+    statuses = list(queue.statuses().values())
+    assert (statuses.count("running"), statuses.count("pending")) == (4, 6)
+    wait_until(lambda: all_done(queue, 10))
 
 
 @pytest.mark.parametrize("how", ["result", "raise"])

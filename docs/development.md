@@ -243,7 +243,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
 | `INDEXER_SAVE_DELIVERY_FILES` | `false` | When `true`, the application also saves each delivery as files in `INDEXER_TMP_DIR` (section 7), next to the row in Postgres (see 7.2). Postgres is always the main store |
 | `INDEXER_TMP_DIR` | `tmp` | Folder for the delivery files, when `INDEXER_SAVE_DELIVERY_FILES` is `true` (see 7.2) |
-| `INDEXER_JOB_WORKERS` | `2` | The number of worker threads. A pull request always goes to the same worker |
+| `INDEXER_JOB_WORKERS` | `2` | The number of worker threads. Each takes one batch at a time |
 | `INDEXER_JOB_MAX_KEYS` | `16` | The most pull requests that one claim takes, and so the most texts in one embedding call |
 | `INDEXER_JOB_DEBOUNCE_MS` | `100` | The time that the dispatcher waits after a webhook before it claims, so that events that arrive together become one batch |
 | `INDEXER_DATABASE_URL` | None | The URL of Postgres, for example `postgresql://indexer:indexer@127.0.0.1:5432/indexer`. Required: the service does not start without it (section 8) |
@@ -666,7 +666,7 @@ The issues have the same tables and the same script: `issues` has a `tsvector` c
 Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --extra embedding` once, so that the model can load. Then start the service as usual (section 4). The job workers always run, in this one process; for local development you do not need a second one.
 
 - The webhook saves each `pull_request` event and each `issues` event, with one job, in one transaction, and answers `202`. The request does not project: the job does.
-- A dispatcher claims the jobs after the debounce time, and gives each pull request to a worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
+- A dispatcher claims jobs after the debounce time, only when a worker is free, and gives the claim to that worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
 - There are four kinds of job: `pull_request`, `issue`, `related` and `issue_related`. A `pull_request` or `issue` job projects the event, then embeds the item. If the title or the body is new or changed, it adds a related job for the item (section 10.10). A label, a state change or a second delivery of the same text embeds nothing and adds no job.
 - If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
 - `scripts/index-pull-requests.py` and `scripts/index-issues.py` are not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
