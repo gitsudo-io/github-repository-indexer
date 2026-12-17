@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     job_workers: int = 2
     job_max_keys: int = 16
     job_debounce_ms: int = 100
+    job_related: bool = True
+    """Queue a job that computes the related list of each new or changed item."""
 
 
 @lru_cache
