@@ -6,7 +6,8 @@ Usage: uv run --extra embedding scripts/evaluate-related.py eval/links/NAME.yaml
 For each link of the golden dataset, and in both directions, the script looks for one item in
 the related list of the other (the first 10). It prints recall@10 and MRR (mean reciprocal
 rank), and the pairs that it did not find. The recorded links do not move items up here:
-otherwise each pair would be first.
+otherwise each pair would be first. The search covers the repository of the source, and all the
+repositories for a link between two of them.
 
 The script reads INDEXER_DATABASE_URL. The items must be indexed (see scripts/backfill.py).
 With the reranker it loads the model, and can download it.

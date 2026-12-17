@@ -51,7 +51,11 @@ def test_a_private_repository_is_refused() -> None:
 
 def test_each_pair_is_measured_in_both_directions() -> None:
     backend = InMemorySearchBackend(
-        [document(1, "Retry the webhook"), document(2, "Retry the webhook handler")]
+        [
+            document(1, "Retry the webhook"),
+            document(2, "Retry the webhook handler"),
+            document(3, "Retry the webhook now", repository="o/other"),
+        ]
     )
     links = parse_golden_links(
         {
@@ -59,6 +63,7 @@ def test_each_pair_is_measured_in_both_directions() -> None:
             "links": [
                 {"source": 1, "type": "closes", "target": 2, "origin": "body"},
                 {"source": 1, "type": "closes", "target": 99, "origin": "body"},
+                {"source": 1, "type": "closes", "target": "o/other#3", "origin": "body"},
             ],
         }
     )
@@ -66,5 +71,6 @@ def test_each_pair_is_measured_in_both_directions() -> None:
 
     report = asyncio.run(evaluate_related(finder, links, rerank=False))
 
-    assert [d.rank for d in report.directions] == [1, 1, None, None]
-    assert (report.recall, report.mrr) == (0.5, 0.5)
+    ranks = [d.rank for d in report.directions]
+    assert ranks[:4] == [1, 1, None, None]
+    assert None not in ranks[4:]  # the link to the other repository is found

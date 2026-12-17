@@ -1,0 +1,21 @@
+# Made by scripts/export-links.py. The links that GitHub records.
+repository: saphyr-rs/saphyr
+links:
+  - {source: 6, type: closes, target: Ethiraric/yaml-rust2#27, origin: body}
+  - {source: 31, type: closes, target: 30, origin: body}
+  - {source: 38, type: closes, target: 37, origin: body}
+  - {source: 40, type: closes, target: 39, origin: body}
+  - {source: 47, type: closes, target: 4, origin: body}
+  - {source: 52, type: closes, target: 29, origin: body}
+  - {source: 62, type: closes, target: 57, origin: body}
+  - {source: 87, type: closes, target: 84, origin: body}
+  - {source: 120, type: closes, target: 109, origin: body}
+  - {source: 125, type: closes, target: 116, origin: body}
+  - {source: 127, type: closes, target: 17, origin: body}
+  - {source: 130, type: closes, target: 113, origin: body}
+  - {source: 132, type: closes, target: 121, origin: body}
+  - {source: 141, type: closes, target: 81, origin: body}
+  - {source: 144, type: closes, target: 143, origin: body}
+  - {source: 153, type: closes, target: 66, origin: body}
+  - {source: 154, type: closes, target: 79, origin: body}
+  - {source: 168, type: closes, target: 167, origin: body}

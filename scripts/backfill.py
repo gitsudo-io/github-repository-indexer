@@ -1,7 +1,7 @@
 """Read the pull requests and the issues of a repository from GitHub, and queue them for indexing.
 
 Usage: uv run scripts/backfill.py OWNER/REPO [--kind all|pull-requests|issues|links]
-                                  [--since 2026-01-01] [--no-cache]
+                                  [--since 2026-01-01] [--no-cache] [--limit 1000]
        uv run scripts/backfill.py https://github.com/OWNER/REPO
 
 The repository is `OWNER/REPO`, or the URL of its page on github.com, with or without the scheme
@@ -38,6 +38,13 @@ reads all the items: `--since` and the ETags do not apply to it.
 `2026-01-01T12:00:00+00:00`). A date has the time zone UTC. The script reads only the items that
 were updated on or after it. Without `--since`, it reads all of them.
 
+`--limit N` reads in batches: each run queues at most N pull requests and at most N issues, the
+most recently created first, and the next run continues where this one stopped. The position of
+each list is in `tmp/backfill-{pulls,issues}-{owner}--{repo}.json`. `--no-cache` starts again
+from the newest item. A batch does not use the ETags, does not read the links, and does not go
+with `--since`. An item that is made after the first batch is not read by a later batch: use
+`--since` for it.
+
 The script reads INDEXER_DATABASE_URL. It reads INDEXER_GITHUB_TOKEN if it is set (a public
 repository works without a token, but GitHub gives few requests per hour). The script never
 prints the token.
@@ -56,6 +63,7 @@ from pathlib import Path
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
+from indexer.adapters.outbound.backfill_state_file_adapter import BackfillStateFileAdapter
 from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryStorePostgresAdapter,
 )
@@ -63,7 +71,8 @@ from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHt
 from indexer.adapters.outbound.link_projection_postgres_adapter import (
     LinkProjectionPostgresAdapter,
 )
-from indexer.ports.github_client import GitHubError
+from indexer.ports.github_client import GitHubError, ListName
+from indexer.services.backfill_batch import BackfillBatch
 from indexer.services.backfill_issues import BackfillIssues
 from indexer.services.backfill_links import BackfillLinks
 from indexer.services.backfill_pull_requests import BackfillPullRequests, BackfillResult
@@ -71,7 +80,10 @@ from indexer.services.backfill_pull_requests import BackfillPullRequests, Backfi
 ETAG_FILE = Path(__file__).resolve().parent.parent / "tmp" / "github-etags.csv"
 
 
+STATE_FOLDER = ETAG_FILE.parent
+
 KINDS = ("pull-requests", "issues", "links")
+BATCH_LISTS: dict[str, ListName] = {"pull-requests": "pulls", "issues": "issues"}
 
 
 @dataclass(frozen=True)
@@ -81,6 +93,7 @@ class KindResult:
     kind: str
     result: BackfillResult
     not_modified: int  # the pages that GitHub said did not change
+    complete: bool | None = None  # for a batch: the whole list was read
 
 
 async def backfill(
@@ -92,6 +105,7 @@ async def backfill(
     *,
     kinds: tuple[str, ...] = KINDS,
     use_cache: bool = True,
+    limit: int | None = None,
 ) -> list[KindResult]:
     """Run the backfill for each kind, in the order of `KINDS`. Give one result for each."""
     pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
@@ -102,6 +116,17 @@ async def backfill(
         try:
             results: list[KindResult] = []
             for kind in (kind for kind in KINDS if kind in kinds):
+                if limit is not None:
+                    batch = BackfillBatch(github, store, BackfillStateFileAdapter(STATE_FOLDER))
+                    result, complete = await batch.run(
+                        owner,
+                        repository,
+                        BATCH_LISTS[kind],
+                        limit=limit,
+                        restart=not use_cache,
+                    )
+                    results.append(KindResult(kind, result, 0, complete))
+                    continue
                 if kind == "links":
                     results.append(await backfill_links(pool, token, store, owner, repository))
                     continue
@@ -166,6 +191,12 @@ def moment(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def positive(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError("must be a number, 1 or more")
+    return int(value)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
@@ -186,7 +217,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="read every page again, and do not use or change the remembered ETags",
     )
+    parser.add_argument(
+        "--limit",
+        type=positive,
+        help="queue at most this many of each kind, and continue from there the next time",
+    )
     args = parser.parse_args(argv)
+    kinds = KINDS if args.kind == "all" else (args.kind,)
+    if args.limit is not None:
+        if args.since is not None:
+            parser.error("--limit does not go with --since")
+        if args.kind == "links":
+            parser.error("--limit does not go with --kind links")
+        if "links" in kinds:
+            print("note: a batch does not read the links")
+            kinds = tuple(kind for kind in kinds if kind != "links")
 
     url = os.environ.get("INDEXER_DATABASE_URL")
     if not url:
@@ -202,18 +247,22 @@ def main(argv: list[str] | None = None) -> int:
                 owner,
                 name,
                 args.since,
-                kinds=KINDS if args.kind == "all" else (args.kind,),
+                kinds=kinds,
                 use_cache=not args.no_cache,
+                limit=args.limit,
             )
         )
     except (psycopg.Error, GitHubError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     for item in results:
-        print(
-            f"queued {item.result.saved} {item.kind.replace('-', ' ')} "
-            f"({item.result.skipped} skipped, {item.not_modified} pages not modified)"
-        )
+        queued = f"queued {item.result.saved} {item.kind.replace('-', ' ')}"
+        if item.complete is None:
+            detail = f"{item.result.skipped} skipped, {item.not_modified} pages not modified"
+        else:
+            state = "the list is complete" if item.complete else "run again to continue"
+            detail = f"{item.result.skipped} skipped, {state}"
+        print(f"{queued} ({detail})")
     return 0
 
 
