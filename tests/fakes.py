@@ -383,6 +383,7 @@ class FakeGitHubClient:
         self.manual_links: dict[int, list[tuple[str, int]]] = {}
         self.body_links: dict[int, list[tuple[str, int]]] = {}
         self.related: dict[int, list[tuple[str, int]]] = {}
+        self.page_size = 2
         self.calls: list[tuple[str, str, datetime | None]] = []
         self.issue_calls: list[tuple[str, str, datetime | None]] = []
 
@@ -415,6 +416,14 @@ class FakeGitHubClient:
             if since is not None and datetime.fromisoformat(item["updated_at"]) < since:
                 return
             yield item
+
+    async def get_list_page(
+        self, owner: str, repository: str, name: str, url: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        items = self.pull_requests if name == "pulls" else self.issues
+        start = int(url or 0)
+        end = start + self.page_size
+        return items[start:end], str(end) if end < len(items) else None
 
     async def get_repository(self, owner: str, repository: str) -> dict[str, Any]:
         return self.repository

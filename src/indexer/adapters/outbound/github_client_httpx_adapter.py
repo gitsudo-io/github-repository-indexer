@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx2
 
-from indexer.ports.github_client import GitHubError
+from indexer.ports.github_client import GitHubError, ListName
 
 logger = logging.getLogger("indexer.github")
 
@@ -114,6 +114,22 @@ class GitHubClientHttpxAdapter:
         async for item in self._list(f"/repos/{owner}/{repository}/issues", since):
             if "pull_request" not in item:
                 yield item
+
+    async def get_list_page(
+        self, owner: str, repository: str, name: ListName, url: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        if url is None:
+            params = {"state": "all", "sort": "created", "direction": "desc", "per_page": PAGE_SIZE}
+            response = await self._get(f"/repos/{owner}/{repository}/{name}", params)
+        else:
+            # The URL can come from a file. Never send the token to another host.
+            if not url.startswith(f"{str(self._client.base_url).rstrip('/')}/"):
+                raise GitHubError(f"not a URL of the GitHub API: {url}")
+            response = await self._get(url, None)
+        items = response.json()
+        if not isinstance(items, list):
+            raise GitHubError(f"GitHub gave {type(items).__name__}, and not a list")
+        return items, response.links.get("next", {}).get("url")
 
     async def get_repository(self, owner: str, repository: str) -> dict[str, Any]:
         response = await self._get(f"/repos/{owner}/{repository}", None)

@@ -2,7 +2,9 @@
 
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+
+ListName = Literal["pulls", "issues"]
 
 
 class GitHubError(RuntimeError):
@@ -31,6 +33,17 @@ class GitHubClient(Protocol):
         The items are the JSON objects of `GET /repos/{owner}/{repo}/issues?state=all`. GitHub
         also puts the pull requests in that list: the iterator leaves them out. The rule for
         `since` and for `GitHubError` is the same as for `list_pull_requests`.
+        """
+        ...
+
+    async def get_list_page(
+        self, owner: str, repository: str, name: ListName, url: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Give one page of a list, and the URL of the next page (None after the last one).
+
+        The list is in the order of creation, the newest first. Without `url`, it is the first
+        page. The page of `issues` also has the pull requests. It raises `GitHubError` when
+        GitHub refuses.
         """
         ...
 
