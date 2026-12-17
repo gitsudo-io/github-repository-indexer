@@ -246,6 +246,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_JOB_WORKERS` | `2` | The number of worker threads. Each takes one batch at a time |
 | `INDEXER_JOB_MAX_KEYS` | `16` | The most pull requests that one claim takes, and so the most texts in one embedding call |
 | `INDEXER_JOB_DEBOUNCE_MS` | `100` | The time that the dispatcher waits after a webhook before it claims, so that events that arrive together become one batch |
+| `INDEXER_JOB_RELATED` | `true` | With `false`, no job computes or refreshes the related lists. Use it for a large backfill. `/find-related` computes a missing list when you ask, and `scripts/compute-related.py` fills the lists later |
 | `INDEXER_DATABASE_URL` | None | The URL of Postgres, for example `postgresql://indexer:indexer@127.0.0.1:5432/indexer`. Required: the service does not start without it (section 8) |
 | `INDEXER_LOG_LEVEL` | `info` | `critical`, `error`, `warning`, `info`, `debug` or `trace` |
 

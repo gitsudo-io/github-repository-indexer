@@ -178,6 +178,29 @@ def test_an_event_and_its_job_are_saved_in_one_transaction(database_url: str) ->
 
 
 @needs_postgres
+def test_no_related_job_is_added_when_related_jobs_are_off(database_url: str) -> None:
+    settings = settings_for(database_url).model_copy(update={"job_related": False})
+    app = create_app(
+        settings=settings, embedder=HashEmbedder(1024), related_reranker=FakeReranker()
+    )
+    body = json.dumps(pr_payload(pr_id=5, number=3, title="Fix the login bug")).encode()
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "pull_request",
+        "X-GitHub-Delivery": "d-1",
+        "X-GitHub-Hook-Installation-Target-ID": "10",
+        "X-Hub-Signature-256": sign(SECRET.encode(), body),
+    }
+
+    with TestClient(app) as client, psycopg.connect(database_url, autocommit=True) as conn:
+        assert client.post("/webhooks/github", content=body, headers=headers).status_code == 202
+        wait_until(lambda: conn.execute("SELECT status FROM jobs").fetchall() == [("done",)])
+        indexed = conn.execute("SELECT count(*) FROM pull_request_search").fetchone()
+
+    assert indexed == (1,)
+
+
+@needs_postgres
 def test_a_later_pull_request_shows_in_the_stored_list_of_the_issue(database_url: str) -> None:
     app = create_app(
         settings=settings_for(database_url),

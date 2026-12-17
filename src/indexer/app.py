@@ -264,6 +264,8 @@ def make_job_runner(
     assert settings.database_url is not None
     url = settings.database_url.get_secret_value()
     queue = JobQueuePostgresAdapter(queue_pool)
+    # With no queue, a handler adds no `related` job and no refresh job.
+    related_queue = queue if settings.job_related else None
 
     @asynccontextmanager
     async def make_handlers() -> AsyncGenerator[JobHandlers]:
@@ -279,24 +281,24 @@ def make_job_runner(
                     PullRequestProjectionPostgresAdapter(pool),
                     PullRequestSearchIndexPostgresAdapter(pool),
                     embedder,
-                    queue,
+                    related_queue,
                 ),
                 ISSUE_JOB: ProcessIssueEvents(
                     DeliveryReaderPostgresAdapter(pool),
                     IssueProjectionPostgresAdapter(pool),
                     IssueSearchIndexPostgresAdapter(pool),
                     embedder,
-                    queue,
+                    related_queue,
                 ),
                 LINKS_JOB: ProcessLinkEvents(
                     DeliveryReaderPostgresAdapter(pool),
                     LinkProjectionPostgresAdapter(pool),
                 ),
                 RELATED_JOB: ComputeRelatedItems(
-                    ItemKind.PULL_REQUEST, backend, store, finder, queue
+                    ItemKind.PULL_REQUEST, backend, store, finder, related_queue
                 ),
                 ISSUE_RELATED_JOB: ComputeRelatedItems(
-                    ItemKind.ISSUE, backend, store, finder, queue
+                    ItemKind.ISSUE, backend, store, finder, related_queue
                 ),
             }
         finally:
