@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from indexer.domain.closing_keywords import closing_references
 from indexer.domain.event_fields import (
     InvalidEventError,
     LabelSnapshot,
@@ -59,6 +60,17 @@ class PullRequestSnapshot:
     head_ref: str | None = None
     html_url: str | None = None
     labels: tuple[LabelSnapshot, ...] = ()
+    default_branch: str | None = None
+
+    @property
+    def closes(self) -> tuple[tuple[str, int], ...]:
+        """The issues that the body closes, as (`owner/name`, number).
+
+        GitHub reads the keywords only when the pull request targets the default branch.
+        """
+        if self.default_branch and self.base_ref != self.default_branch:
+            return ()
+        return closing_references(self.body, f"{self.owner_name}/{self.repository_name}")
 
 
 def parse_pull_request_event(payload: object) -> PullRequestSnapshot:
@@ -105,6 +117,7 @@ def _parse(payload: object) -> PullRequestSnapshot:
         head_ref=field(object_field(pull_request, "head"), "ref", str),
         html_url=field(pull_request, "html_url", str),
         labels=labels_field(pull_request, "pull_request"),
+        default_branch=field(repository, "default_branch", str, optional=True),
     )
 
 

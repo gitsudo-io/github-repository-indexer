@@ -3,7 +3,8 @@
 from dataclasses import replace
 
 from indexer.domain.pull_request_search import IndexablePullRequest
-from indexer.domain.search import SearchFilters, SearchHit
+from indexer.domain.search import ItemKind, SearchFilters, SearchHit
+from indexer.ports.item_links import ItemLinks
 from indexer.ports.related_items_store import RelatedItemsStore
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
@@ -34,7 +35,9 @@ class FindRelatedItems:
     a reranker, the order of the search stays. `score` is always the score of the search.
     `rerank_score` has the score of the reranker (None when there was no reranking).
 
-    With a `store`, `cached` gives the list that a job computed before.
+    With a `store`, `cached` gives the list that a job computed before. With `links`, `find` and
+    `cached` put the linked items first. `related_to` does not: it is the similarity only, which
+    the jobs store.
     """
 
     def __init__(
@@ -42,10 +45,12 @@ class FindRelatedItems:
         backend: SearchBackend,
         reranker: Reranker | None = None,
         store: RelatedItemsStore | None = None,
+        links: ItemLinks | None = None,
     ) -> None:
         self._backend = backend
         self._reranker = reranker
         self._store = store
+        self._links = links
 
     async def find(
         self,
@@ -67,7 +72,7 @@ class FindRelatedItems:
         source = await self._backend.get(repository, number)
         if source is None:
             return None
-        return await self.related_to(
+        hits = await self.related_to(
             source,
             filters=filters,
             any_repository=any_repository,
@@ -75,6 +80,7 @@ class FindRelatedItems:
             candidates=candidates,
             rerank=rerank,
         )
+        return await self._with_links(source, hits, filters, limit)
 
     async def related_to(
         self,
@@ -116,4 +122,25 @@ class FindRelatedItems:
         stored = await self._store.get(source.kind, source.id)
         if stored is None or stored.content_hash != text_hash(source):
             return None
-        return stored.hits[:limit]
+        return await self._with_links(source, stored.hits, SearchFilters(), limit)
+
+    async def _with_links(
+        self, source: SearchHit, hits: list[SearchHit], filters: SearchFilters, limit: int
+    ) -> list[SearchHit]:
+        """Put the linked items first, then the similar ones, at most `limit`, each one once.
+
+        `kind` and `state` of the filters apply to the linked items. The repository does not: a
+        recorded link to another repository is shown.
+        """
+        if self._links is None:
+            return hits[:limit]
+        similar = {(hit.kind, hit.id): hit for hit in hits}
+        linked: dict[tuple[ItemKind, int], SearchHit] = {}
+        for hit in await self._links.linked(source.kind, source.id):
+            if filters.kind not in (None, hit.kind) or filters.state not in (None, hit.state):
+                continue
+            key = (hit.kind, hit.id)
+            found = similar.get(key, hit)  # keeps the scores of the search
+            linked.setdefault(key, replace(found, link=hit.link))
+        rest = [hit for key, hit in similar.items() if key not in linked]
+        return [*linked.values(), *rest][:limit]

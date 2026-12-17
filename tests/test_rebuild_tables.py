@@ -443,7 +443,7 @@ def add_several_events(conn: psycopg.Connection) -> None:
 def test_the_order_of_the_tables_follows_the_dependencies() -> None:
     order = rebuild.build_order(set(rebuild.TABLES))
 
-    assert order == ["owners", "repositories", "labels", "pull_requests", "issues"]
+    assert order == ["owners", "repositories", "labels", "pull_requests", "issues", "links"]
 
 
 @pytest.mark.parametrize(

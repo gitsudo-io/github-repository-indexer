@@ -796,6 +796,12 @@ curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true
 - 404 when the number is not indexed. 503 when the service has no database.
 - The route has its own reranker, with the task "related item". `/search` has another one, with the task "search query". So after a call to each, two models are in memory.
 
+#### Recorded links (ADR 0015)
+
+- The linked items come first, whatever their similarity, and have `link`: `closes` (the source pull request closes this issue), `closed_by` (this pull request closes the source issue) or `relates_to`. The `kind` and `state` fields filter them. A link to another repository is shown.
+- A closing keyword in the body of a pull request (`Closes #28`, `fixes owner/name#12`) makes a link, when the pull request targets the default branch. Keywords in code, in HTML comments and in commit messages are not read.
+- The links are in `item_links`. `uv run scripts/rebuild-tables.py --table links` makes them again from the events.
+
 #### The stored lists (ADR 0014)
 
 - The default request is: the repository of the source, both kinds, 20 candidates, reranked, the best 10. Its list is stored with the hash of the text of the source. The route uses the stored list only if that hash is the hash of the current text. The response has `cached: true` then. Any other request is computed at once, with `cached: false`.

@@ -5,12 +5,13 @@ Usage: uv run scripts/rebuild-tables.py --table pull_requests
        uv run scripts/rebuild-tables.py --table labels --table pull_requests
        uv run scripts/rebuild-tables.py --all
 
-The tables are `owners`, `repositories`, `labels`, `pull_requests` and `issues`. `--table` can be
-given more than once, and each value can be a list with commas. `--all` means all the tables. The
-script writes only the tables that you ask for. (`pull_requests` also has its rows in
-`pull_request_labels`, and `issues` in `issue_labels`, so it deletes and writes those too.)
+The tables are `owners`, `repositories`, `labels`, `pull_requests`, `issues` and `links`.
+`--table` can be given more than once, and each value can be a list with commas. `--all` means all
+the tables. The script writes only the tables that you ask for. (`pull_requests` also has its rows
+in `pull_request_labels`, and `issues` in `issue_labels`, so it deletes and writes those too.)
 `pull_requests` is made from the `pull_request` events, and `issues` from the `issues` events.
-`owners`, `repositories` and `labels` are made from both kinds of event.
+`links` (the table `item_links`) is made from the `pull_request` events. `owners`, `repositories`
+and `labels` are made from both kinds of event.
 
 The tables depend on each other through foreign keys. `DEPENDS_ON` is the graph of these
 dependencies. When you ask for more than one table, the script puts them in the order of the
@@ -50,6 +51,12 @@ from indexer.adapters.outbound.issue_sql import (
     UPSERT_ISSUE,
     issue_label_params,
     issue_params,
+)
+from indexer.adapters.outbound.link_sql import (
+    DELETE_BODY_LINKS,
+    INSERT_BODY_LINK,
+    body_link_key,
+    body_link_params,
 )
 from indexer.adapters.outbound.pull_request_sql import (
     DELETE_PULL_REQUEST_LABELS,
@@ -149,6 +156,14 @@ def write_issue(conn: psycopg.Connection, snapshot: Snapshot, report: Report) ->
             conn.execute(INSERT_ISSUE_LABEL, issue_label_params(snapshot, label))
 
 
+def write_links(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
+    assert isinstance(snapshot, PullRequestSnapshot)  # `rebuild` gives it only its own events
+    # The events come in the order of their time, so the last one of a pull request wins.
+    conn.execute(DELETE_BODY_LINKS, body_link_key(snapshot))
+    for params in body_link_params(snapshot):
+        report.count(conn.execute(INSERT_BODY_LINK, params).rowcount)
+
+
 @dataclass(frozen=True)
 class Table:
     """A table that can be rebuilt: the SQL tables to empty first, the writer, and the events.
@@ -171,6 +186,8 @@ TABLES: dict[str, Table] = {
     ),
     # The rows of `issue_labels` point to the issues, so they go first.
     "issues": Table(("issue_labels", "issues"), write_issue, ("issues",)),
+    # The links that the bodies of the pull requests name.
+    "links": Table(("item_links",), write_links, ("pull_request",)),
 }
 
 # The tables that each table needs: a table can only be written after these. `pull_requests`
@@ -184,6 +201,8 @@ DEPENDS_ON: dict[str, tuple[str, ...]] = {
     "labels": ("repositories",),
     "pull_requests": ("owners", "repositories", "labels"),
     "issues": ("owners", "repositories", "labels"),
+    # `item_links` has no foreign key. It comes last, after the items that it names.
+    "links": ("pull_requests", "issues"),
 }
 
 

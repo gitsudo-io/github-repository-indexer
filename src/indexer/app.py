@@ -29,6 +29,7 @@ from indexer.adapters.outbound.issue_projection_postgres_adapter import (
 from indexer.adapters.outbound.issue_search_index_postgres_adapter import (
     IssueSearchIndexPostgresAdapter,
 )
+from indexer.adapters.outbound.item_links_postgres_adapter import ItemLinksPostgresAdapter
 from indexer.adapters.outbound.job_queue_postgres_adapter import JobQueuePostgresAdapter
 from indexer.adapters.outbound.job_runner_pykka_adapter import JobRunnerPykkaAdapter
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
@@ -183,6 +184,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             SearchBackendPostgresAdapter(pool),
             related_reranker,
             RelatedItemsStorePostgresAdapter(pool),
+            ItemLinksPostgresAdapter(pool),
         )
     queue_pool: ConnectionPool | None = None
     runner: JobRunner | None = app.state.job_runner

@@ -90,6 +90,9 @@ async def find_related(
     the item changed, or when a related item changed), if there is one that is current: `cached` is
     then true. Any other request is computed now.
 
+    Recorded links come first, whatever their similarity, and have `link`: `closes`, `closed_by`
+    or `relates_to`.
+
     The search uses the stored embedding and the words of the pull request. With `rerank` (the
     default), a reranker puts the best `candidates` in a better order: it takes a few seconds, and
     the results are sorted by `rerank_score`. Without it, they are in the order of `score`.

@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
+from indexer.domain.search import ItemKind, LinkType, SearchFilters, SearchHit, SearchMode
 from indexer.services.search_items import SearchItems
 
 logger = logging.getLogger("indexer.search")
@@ -71,6 +71,8 @@ class SearchResult(BaseModel):
     score: float
     rerank_score: float | None
     snippet: str
+    link: LinkType | None = None
+    """A recorded link to the source (`/find-related` only)."""
 
 
 class SearchResponse(BaseModel):
@@ -89,6 +91,7 @@ def to_result(hit: SearchHit) -> SearchResult:
         score=hit.score,
         rerank_score=hit.rerank_score,
         snippet=hit.snippet,
+        link=hit.link,
     )
 
 
