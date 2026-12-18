@@ -180,10 +180,15 @@ class PostgresHarness(Harness):
                 )
             if d.vector is not None:
                 await connection.execute(
-                    sql.SQL(
-                        "INSERT INTO {} ({}, content_hash, embedding) VALUES (%s, 'x', %s::vector)"
-                    ).format(sql.Identifier(search_table), sql.Identifier(column)),
-                    (d.id, vector_literal(d.vector)),
+                    sql.SQL("INSERT INTO {} ({}, content_hash) VALUES (%s, 'x')").format(
+                        sql.Identifier(search_table), sql.Identifier(column)
+                    ),
+                    (d.id,),
+                )
+                await connection.execute(
+                    "INSERT INTO item_embeddings (kind, id, repository_id, embedding)"
+                    " VALUES (%s, %s, %s, %s::vector)",
+                    (d.kind.value, d.id, repository_ids[d.repository], vector_literal(d.vector)),
                 )
 
 

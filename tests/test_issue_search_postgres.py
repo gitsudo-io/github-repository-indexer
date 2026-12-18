@@ -58,7 +58,8 @@ def test_the_indexer_saves_a_vector_of_1024_numbers(url: str) -> None:
     assert asyncio.run(run_indexer(url)) == 3
     with psycopg.connect(url) as conn:
         rows = conn.execute(
-            "SELECT issue_id, vector_dims(embedding), content_hash FROM issue_search ORDER BY 1"
+            "SELECT s.issue_id, vector_dims(e.embedding), s.content_hash FROM issue_search s"
+            " JOIN item_embeddings e ON e.kind = 'issue' AND e.id = s.issue_id ORDER BY 1"
         ).fetchall()
     assert [(id_, dims) for id_, dims, _ in rows] == [(1, 1024), (2, 1024), (3, 1024)]
     assert all(len(hash_) == 64 for _, _, hash_ in rows)
@@ -119,7 +120,8 @@ def test_the_nearest_vector_by_cosine_distance_is_the_same_text(url: str) -> Non
     literal = "[" + ",".join(str(x) for x in query) + "]"
     with psycopg.connect(url) as conn:
         nearest = conn.execute(
-            "SELECT issue_id FROM issue_search ORDER BY embedding <=> %s::vector LIMIT 1",
+            "SELECT id FROM item_embeddings WHERE kind = 'issue'"
+            " ORDER BY embedding <=> %s::vector LIMIT 1",
             (literal,),
         ).fetchone()
     assert nearest == (1,)
@@ -130,7 +132,7 @@ def test_the_indexes_are_gin_and_hnsw_with_cosine_ops(url: str) -> None:
         definitions = [
             row[0]
             for row in conn.execute(
-                "SELECT indexdef FROM pg_indexes WHERE tablename IN ('issues', 'issue_search')"
+                "SELECT indexdef FROM pg_indexes WHERE tablename IN ('issues', 'item_embeddings')"
             )
         ]
     assert any("USING gin (tsv)" in d for d in definitions)

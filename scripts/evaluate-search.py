@@ -80,8 +80,8 @@ INDEX_SIZES = """
 SELECT indexrelname, pg_size_pretty(pg_relation_size(indexrelid))
 FROM pg_stat_user_indexes
 WHERE indexrelname IN (
-    'pull_requests_tsv_idx', 'pull_request_search_embedding_idx',
-    'issues_tsv_idx', 'issue_search_embedding_idx'
+    'pull_requests_tsv_idx', 'issues_tsv_idx', 'item_embeddings_embedding_idx',
+    'pull_request_search_embedding_idx', 'issue_search_embedding_idx'
 )
 ORDER BY indexrelname
 """

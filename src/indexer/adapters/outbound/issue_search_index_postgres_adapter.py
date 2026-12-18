@@ -24,12 +24,20 @@ SELECT_STALE = f"SELECT i.id, i.title, i.body {STALE_FROM} ORDER BY i.id LIMIT %
 SELECT_STALE_FOR = f"SELECT i.id, i.title, i.body {STALE_FROM} AND i.id = ANY(%s) ORDER BY i.id"
 
 UPSERT_SEARCH = """
-INSERT INTO issue_search (issue_id, content_hash, embedding)
-VALUES (%s, %s, %s::vector)
+INSERT INTO issue_search (issue_id, content_hash)
+VALUES (%s, %s)
 ON CONFLICT (issue_id) DO UPDATE SET
     content_hash = EXCLUDED.content_hash,
-    embedding = EXCLUDED.embedding,
     indexed_at = now()
+"""
+
+# The embedding goes to `item_embeddings` in the same transaction (migration 0014).
+UPSERT_EMBEDDING = """
+INSERT INTO item_embeddings (kind, id, repository_id, embedding)
+SELECT 'issue', i.id, i.repository_id, %s::vector
+FROM issues i
+WHERE i.id = %s
+ON CONFLICT (kind, id) DO UPDATE SET embedding = EXCLUDED.embedding
 """
 
 
@@ -58,6 +66,5 @@ class IssueSearchIndexPostgresAdapter:
             raise ValueError("There must be one vector for each item.")
         async with self._pool.connection() as connection, connection.transaction():
             for item, vector in zip(items, vectors, strict=True):
-                await connection.execute(
-                    UPSERT_SEARCH, (item.issue_id, item.content_hash, vector_literal(vector))
-                )
+                await connection.execute(UPSERT_SEARCH, (item.issue_id, item.content_hash))
+                await connection.execute(UPSERT_EMBEDDING, (vector_literal(vector), item.issue_id))
