@@ -1,6 +1,6 @@
 # 0018. The dense search uses one HNSW index, over a table of the embeddings
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-17
 
 This ADR replaces the decision "the dense part compares all the candidates" of [0013](0013-one-search-for-issues-and-pull-requests.md). The other decisions of 0013 stay.

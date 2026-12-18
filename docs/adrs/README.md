@@ -33,4 +33,4 @@ Short records of the design decisions that are hard to change, or that a new rea
 | [0015](0015-recorded-links-come-first-in-find-related.md) | Recorded links come first in find-related | Accepted |
 | [0016](0016-claim-jobs-only-for-a-free-worker.md) | The dispatcher claims jobs only for a free worker | Accepted |
 | [0017](0017-related-items-come-from-the-embedding-only.md) | The candidates of related items come from the embedding only | Accepted |
-| [0018](0018-dense-search-uses-one-hnsw-index.md) | The dense search uses one HNSW index, over a table of the embeddings | Draft |
+| [0018](0018-dense-search-uses-one-hnsw-index.md) | The dense search uses one HNSW index, over a table of the embeddings | Accepted |
