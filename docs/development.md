@@ -213,6 +213,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `scripts/index-issues.py` | Embeds the issues and fills `issue_search`. See section 10.3 |
 | `scripts/compute-related.py` | Computes the related lists that are missing or old. See section 10.10 |
+| `scripts/refresh-word-stats.py` | Counts how common each word is in each repository, into `word_stats` (`ndoc`, `nentry`) and `word_stats_repositories` (the number of items). Run it by hand: `uv run scripts/refresh-word-stats.py [OWNER/REPO]` |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
@@ -781,7 +782,7 @@ uv run --extra embedding scripts/find-related.py yaml-schema/yaml-schema#29 --li
 uv run scripts/find-related.py owner/name#7 --no-rerank   # search order only, no model
 ```
 
-- `SearchBackend.similar(kind, id)` gives the candidates. It uses the stored embedding of the source (no embedder), and the words of its title and body (a query with OR between the words). The two lists are fused with RRF. It never gives the source itself. `SearchBackend.get(repository, number)` finds the source: a number is an issue or a pull request.
+- `SearchBackend.similar(kind, id)` gives the candidates. It compares the stored embedding of the source (no embedder) with those of the other items, and the score is the cosine similarity. It does not use the words (ADR 0017). A source with no embedding is found by words: the 15 words that it has most often. `word_stats` leaves out a word that only one item has, and a word that is in more than 20% of the items of the repository, if at least 15 words stay. Run `scripts/refresh-word-stats.py` to keep the counts current. It never gives the source itself. `SearchBackend.get(repository, number)` finds the source: a number is an issue or a pull request.
 - The service reranks the best `--candidates` (50 by default in the script) with the reranker. The reranker reads the title and the first 800 characters of the body of the source and of each candidate. The script prints the order of the search, and then the order of the reranker.
 - By default only the repository of the source is searched, and both kinds. `--any-repository` searches all the indexed repositories. `--kind` and `--state` limit the candidates.
 - The time is about 0.1 second for the search. The reranker takes 10 to 20 seconds for 50 candidates on a laptop, and the first run also loads the model. Use fewer candidates (for example `--candidates 20`) when the speed matters.

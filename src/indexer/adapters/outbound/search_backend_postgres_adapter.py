@@ -114,16 +114,42 @@ SQL: dict[SearchMode, LiteralString] = {
     f"ranked AS (SELECT * FROM fused){SELECT_HITS}",
 }
 
-# `similar`: the source takes the place of the query. Its embedding is the vector. Its words (the
-# lexemes of its `tsv`) make a query with OR between them: `websearch_to_tsquery` would need all
-# the words, and would find nothing. The lexemes are quoted for `to_tsquery` (a quote or a
-# backslash in a lexeme is removed).
+# `similar`: the embedding of the source is the vector, and its words are not used (ADR 0017).
+# A source with no embedding is found by words: the `WORDS` words that it has most often. The
+# counts of `word_stats` leave out a word that only one item has, and a word that is in more than
+# `MAX_SHARE` of the items of the repository. The second rule applies only if at least `WORDS`
+# words stay: a small repository keeps its common words. Of two words with the same frequency,
+# the rarer one comes first. With no counts for the repository, no word is left out.
+# The lexemes are quoted for `to_tsquery` (a quote or a backslash in a lexeme is removed). `query`
+# is NULL when the source has an embedding, so the word part then finds nothing.
+WORDS = 15
+MAX_SHARE = 0.2
+
 SOURCE = """
 , src AS (
     SELECT i.embedding,
-           (SELECT to_tsquery('simple', string_agg(
-                       chr(39) || translate(lexeme, chr(39) || chr(92), '') || chr(39), ' | '))
-            FROM unnest(tsvector_to_array(i.tsv)) AS lexeme) AS query
+           CASE WHEN i.embedding IS NULL THEN (
+               SELECT to_tsquery('simple', string_agg(
+                          chr(39) || translate(t.lexeme, chr(39) || chr(92), '') || chr(39),
+                          ' | '))
+               FROM (
+                   SELECT c.lexeme
+                   FROM (
+                       SELECT w.lexeme, s.ndoc, cardinality(w.positions) AS frequency,
+                              coalesce(s.ndoc <= n.documents * %(max_share)s, true) AS rare,
+                              count(*) FILTER (WHERE s.ndoc <= n.documents * %(max_share)s)
+                                  OVER () AS rare_words
+                       FROM unnest(i.tsv) AS w
+                       LEFT JOIN word_stats_repositories n ON n.repository_id = i.repository_id
+                       LEFT JOIN word_stats s
+                              ON s.repository_id = i.repository_id AND s.word = w.lexeme
+                       WHERE n.documents IS NULL OR s.ndoc >= 2
+                   ) c
+                   WHERE c.rare OR c.rare_words < %(words)s
+                   ORDER BY c.frequency DESC, c.ndoc, c.lexeme
+                   LIMIT %(words)s
+               ) t
+           ) END AS query
     FROM items_index i
     WHERE i.kind = %(source_kind)s AND i.id = %(source)s
 ),
@@ -132,27 +158,31 @@ q AS (SELECT query FROM src)
 
 NOT_SOURCE: LiteralString = "NOT (c.kind = %(source_kind)s AND c.id = %(source)s)"
 
-SIMILAR_LEXICAL = LEXICAL.replace(
-    "WHERE c.tsv @@ (SELECT query FROM q)", f"WHERE c.tsv @@ (SELECT query FROM q) AND {NOT_SOURCE}"
-)
-
-SIMILAR_DENSE = f"""
-dense AS (
-    SELECT kind, id, score, row_number() OVER (ORDER BY score DESC, kind, id) AS rank
-    FROM (
-        SELECT c.kind, c.id, (1 - (c.embedding <=> src.embedding))::float8 AS score
-        FROM candidates c
-        CROSS JOIN src
-        WHERE c.embedding IS NOT NULL AND src.embedding IS NOT NULL AND {NOT_SOURCE}
-        ORDER BY c.embedding <=> src.embedding, c.kind, c.id
-        LIMIT %(k)s
-    ) t
+SIMILAR_LEXICAL = f"""
+lexical AS (
+    SELECT c.kind, c.id, ts_rank_cd(c.tsv, q.query)::float8 AS score
+    FROM candidates c, q
+    WHERE c.tsv @@ (SELECT query FROM q) AND {NOT_SOURCE}
+    ORDER BY score DESC, c.kind, c.id
+    LIMIT %(limit)s
 )
 """
 
+SIMILAR_DENSE = f"""
+dense AS (
+    SELECT c.kind, c.id, (1 - (c.embedding <=> src.embedding))::float8 AS score
+    FROM candidates c
+    CROSS JOIN src
+    WHERE c.embedding IS NOT NULL AND src.embedding IS NOT NULL AND {NOT_SOURCE}
+    ORDER BY c.embedding <=> src.embedding, c.kind, c.id
+    LIMIT %(limit)s
+)
+"""
+
+# Only one of the two parts has results.
 SIMILAR_SQL: LiteralString = (
-    f"{CANDIDATES}{SOURCE}, {SIMILAR_LEXICAL}, {SIMILAR_DENSE}, {FUSED}, "
-    f"ranked AS (SELECT * FROM fused){SIMILAR_SELECT_HITS}"
+    f"{CANDIDATES}{SOURCE}, {SIMILAR_DENSE}, {SIMILAR_LEXICAL}, "
+    f"ranked AS (SELECT * FROM dense UNION ALL SELECT * FROM lexical){SIMILAR_SELECT_HITS}"
 )
 
 GET_FROM = """
@@ -176,6 +206,9 @@ class SearchBackendPostgresAdapter:
     - **dense:** the cosine similarity of the embedding (`1 - (embedding <=> query)`).
     - **hybrid:** the best results of both, fused with reciprocal rank fusion (RRF), in one
       statement.
+
+    `similar` uses the dense part, and the score is the cosine similarity. For a source with no
+    embedding it uses the word part, and the score is that of `ts_rank_cd`.
 
     The filters run first, and the ranking runs on what is left. The dense part compares all the
     candidates (it does not use the HNSW indexes), which is exact and fast at this size.
@@ -238,8 +271,8 @@ class SearchBackendPostgresAdapter:
             "state": filters.state,
             "labels": list(filters.labels),
             "limit": limit,
-            "k": max(limit, MIN_CANDIDATES),
-            "rrf_k": RRF_K,
+            "words": WORDS,
+            "max_share": MAX_SHARE,
         }
         async with self._pool.connection() as connection:
             cursor = await connection.cursor(row_factory=dict_row).execute(SIMILAR_SQL, params)

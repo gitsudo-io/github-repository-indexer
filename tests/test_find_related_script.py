@@ -10,8 +10,10 @@ from indexer.domain.search import SearchFilters
 script = load_script("find-related.py")
 
 DOCUMENTS = [
-    SearchDocument(1, 1, "Retry the webhook handler", "Retries", "open", "a/one"),
-    SearchDocument(2, 2, "Retry webhook", "Retries again", "open", "a/one"),
+    SearchDocument(
+        1, 1, "Retry the webhook handler", "Retries", "open", "a/one", vector=[1.0, 0.0]
+    ),
+    SearchDocument(2, 2, "Retry webhook", "Retries again", "open", "a/one", vector=[1.0, 0.0]),
 ]
 
 

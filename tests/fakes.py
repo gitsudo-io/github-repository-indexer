@@ -513,13 +513,6 @@ class InMemorySearchBackend:
         candidates = [
             d for d in self.documents if d.key != source.key and self._matches(d, filters)
         ]
-        words = set(f"{source.title} {source.body or ''}".lower().split())
-        lexical = self._rank(
-            {
-                d.key: float(len(words & set(f"{d.title} {d.body or ''}".lower().split())))
-                for d in candidates
-            }
-        )
         dense = self._rank(
             {
                 d.key: sum(a * b for a, b in zip(d.vector, source.vector, strict=True))
@@ -527,13 +520,17 @@ class InMemorySearchBackend:
                 if d.vector is not None and source.vector is not None
             }
         )
-        scores: dict[tuple[ItemKind, int], float] = {}
-        for part in (lexical, dense):
-            for key, (_, rank) in part.items():
-                scores[key] = scores.get(key, 0.0) + 1.0 / (60 + rank)
+        if source.vector is None:  # by words; the fake does not choose them
+            words = set(f"{source.title} {source.body or ''}".lower().split())
+            dense = self._rank(
+                {
+                    d.key: float(len(words & set(f"{d.title} {d.body or ''}".lower().split())))
+                    for d in candidates
+                }
+            )
         by_key = {d.key: d for d in candidates}
-        ordered = sorted(scores, key=lambda key: (-scores[key], key))[:limit]
-        return [self._hit(by_key[key], scores[key]) for key in ordered]
+        ordered = sorted(dense, key=lambda key: dense[key][1])[:limit]
+        return [self._hit(by_key[key], dense[key][0]) for key in ordered]
 
     @staticmethod
     def _hit(document: SearchDocument, score: float) -> SearchHit:
