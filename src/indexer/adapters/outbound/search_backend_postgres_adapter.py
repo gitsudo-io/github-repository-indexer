@@ -110,7 +110,10 @@ fused AS (
 )
 """
 
-# The parts have applied the filters already, so the hits are read from `items_index` by key.
+# The parts have applied the filters already, so the hits are read from `items_index` by key. With
+# a plain join, the planner reads the whole view and joins it to the hits: a full scan of both
+# item tables, which takes longer for each new item (ADR 0018). `LATERAL` with `OFFSET 0` keeps the
+# planner from flattening the subquery, so it makes one lookup by primary key for each hit.
 # `ts_headline` shows the words of the query in the body. With no match, it shows the start.
 SELECT_HITS = """
 SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
@@ -118,7 +121,11 @@ SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
        ts_headline('english', coalesce(nullif(c.body, ''), c.title), q.query,
                    'MinWords=15, MaxWords=35, StartSel="", StopSel=""') AS snippet
 FROM ranked
-JOIN items_index c ON c.kind = ranked.kind AND c.id = ranked.id
+CROSS JOIN LATERAL (
+    SELECT i.kind, i.id, i.number, i.title, i.state, i.repository, i.body
+    FROM items_index i WHERE i.kind = ranked.kind AND i.id = ranked.id
+    OFFSET 0
+) c
 CROSS JOIN q
 ORDER BY ranked.score DESC, c.kind, c.id
 LIMIT %(limit)s
@@ -132,7 +139,11 @@ SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
        coalesce(c.body, '') AS body,
        left(coalesce(nullif(c.body, ''), c.title), 200) AS snippet
 FROM ranked
-JOIN items_index c ON c.kind = ranked.kind AND c.id = ranked.id
+CROSS JOIN LATERAL (
+    SELECT i.kind, i.id, i.number, i.title, i.state, i.repository, i.body
+    FROM items_index i WHERE i.kind = ranked.kind AND i.id = ranked.id
+    OFFSET 0
+) c
 ORDER BY ranked.score DESC, c.kind, c.id
 LIMIT %(limit)s
 """

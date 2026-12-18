@@ -393,7 +393,7 @@ flowchart LR
 1. In one transaction, it sets `hnsw.ef_search` (the bigger of 100 and twice the number of results, up to 1,000), `hnsw.iterative_scan` (`relaxed_order`) and `plan_cache_mode` (`force_custom_plan`, so that the planner uses the index).
 2. If the request has a repository, the adapter turns its name into an ID first. The planner then knows the size of the repository.
 3. It reads `item_embeddings` with all the filters as conditions on the columns of the table: `repository_id`, `kind`, `state`, and `label_ids && ids` for each label name. The adapter turns the names of the labels into IDs first, in the same way as the name of the repository. The planner chooses the HNSW index when most items pass the filter. When few pass, it chooses the btree index or the GIN index and sorts those rows, so the answer is exact. A `MATERIALIZED` CTE holds the result.
-4. It sorts the results again, because `relaxed_order` is not exactly in order. For a hybrid search, it fuses them with the lexical results (reciprocal rank fusion). Then it reads the hits from `items_index` by key.
+4. It sorts the results again, because `relaxed_order` is not exactly in order. For a hybrid search, it fuses them with the lexical results (reciprocal rank fusion). Then it reads the hits from `items_index`, with one lookup by primary key for each hit (`CROSS JOIN LATERAL ... OFFSET 0`: a plain join makes the planner scan both item tables in full).
 
 The results are approximate: about 99% of the exact top results. Without HNSW, the same search read every vector and took more than 60 ms for 24,000 items. Now it takes about 15 ms.
 
