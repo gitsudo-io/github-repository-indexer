@@ -42,6 +42,30 @@ ON CONFLICT DO NOTHING
 """
 
 
+# The sorted IDs of the labels of a pull request `p`: the value of `item_embeddings.label_ids`.
+PULL_REQUEST_LABEL_IDS = """coalesce((SELECT array_agg(pl.label_id ORDER BY pl.label_id)
+                 FROM pull_request_labels pl WHERE pl.pull_request_id = p.id), '{}')"""
+
+# `item_embeddings` has the repository, the state and the labels of the item, so that a filtered
+# search reads one table (ADR 0018). This statement copies them from the tables of the pull
+# request, after the pull request and its labels are written. It runs when the upsert changed the
+# row, so an event that is not newer cannot undo a newer state. It changes a row only if a value
+# is different, so an event that changes the title only writes nothing. A pull request that is not
+# embedded yet has no row, and nothing changes.
+SYNC_PULL_REQUEST_EMBEDDING = f"""
+UPDATE item_embeddings e
+SET repository_id = n.repository_id, state = n.state, label_ids = n.label_ids
+FROM (
+    SELECT p.id, p.repository_id, p.state, {PULL_REQUEST_LABEL_IDS} AS label_ids
+    FROM pull_requests p
+    WHERE p.id = %s
+) n
+WHERE e.kind = 'pull_request' AND e.id = n.id
+  AND (e.repository_id, e.state, e.label_ids)
+      IS DISTINCT FROM (n.repository_id, n.state, n.label_ids)
+"""
+
+
 def pull_request_label_params(snapshot: PullRequestSnapshot, label: LabelSnapshot) -> tuple:
     return (snapshot.pull_request_id, label.id)
 

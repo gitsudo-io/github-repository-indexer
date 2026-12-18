@@ -5,6 +5,7 @@ from psycopg_pool import AsyncConnectionPool
 from indexer.adapters.outbound.issue_sql import (
     DELETE_ISSUE_LABELS,
     INSERT_ISSUE_LABEL,
+    SYNC_ISSUE_EMBEDDING,
     UPSERT_ISSUE,
     issue_label_params,
     issue_params,
@@ -48,4 +49,5 @@ class IssueProjectionPostgresAdapter:
             await connection.execute(DELETE_ISSUE_LABELS, (snapshot.issue_id,))
             for label in snapshot.labels:
                 await connection.execute(INSERT_ISSUE_LABEL, issue_label_params(snapshot, label))
+            await connection.execute(SYNC_ISSUE_EMBEDDING, (snapshot.issue_id,))
             return True

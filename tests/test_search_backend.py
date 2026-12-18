@@ -135,10 +135,11 @@ class PostgresHarness(Harness):
     async def _insert(self, connection: Any, documents: Sequence[SearchDocument]) -> None:
         owners = {d.repository.split("/")[0] for d in documents}
         repositories = {d.repository for d in documents}
-        labels = {name for d in documents for name in d.labels}
+        labels = {(d.repository, name) for d in documents for name in d.labels}
         owner_ids = {name: i for i, name in enumerate(sorted(owners), start=1)}
         repository_ids = {name: 10 + i for i, name in enumerate(sorted(repositories))}
-        label_ids = {name: 100 + i for i, name in enumerate(sorted(labels))}
+        # A label belongs to one repository, so two repositories have two labels of one name.
+        label_ids = {label: 100 + i for i, label in enumerate(sorted(labels))}
         for name, id_ in owner_ids.items():
             await connection.execute(
                 "INSERT INTO repository_owners VALUES (%s, %s, 'Organization', now())",
@@ -150,9 +151,7 @@ class PostgresHarness(Harness):
                 "INSERT INTO repositories VALUES (%s, %s, %s, NULL, 'public', now())",
                 (id_, owner_ids[owner], short),
             )
-        for name, id_ in label_ids.items():
-            # One label ID is made for each name. The labels of two repositories share it.
-            repository = next(d.repository for d in documents if name in d.labels)
+        for (repository, name), id_ in label_ids.items():
             await connection.execute(
                 "INSERT INTO labels VALUES (%s, %s, %s, 'ffffff', NULL, now())",
                 (id_, repository_ids[repository], name),
@@ -176,7 +175,7 @@ class PostgresHarness(Harness):
             for name in d.labels:
                 await connection.execute(
                     sql.SQL("INSERT INTO {} VALUES (%s, %s)").format(sql.Identifier(labels_table)),
-                    (d.id, label_ids[name]),
+                    (d.id, label_ids[d.repository, name]),
                 )
             if d.vector is not None:
                 await connection.execute(
@@ -186,9 +185,17 @@ class PostgresHarness(Harness):
                     (d.id,),
                 )
                 await connection.execute(
-                    "INSERT INTO item_embeddings (kind, id, repository_id, embedding)"
-                    " VALUES (%s, %s, %s, %s::vector)",
-                    (d.kind.value, d.id, repository_ids[d.repository], vector_literal(d.vector)),
+                    "INSERT INTO item_embeddings"
+                    " (kind, id, repository_id, state, label_ids, embedding)"
+                    " VALUES (%s, %s, %s, %s, %s::bigint[], %s::vector)",
+                    (
+                        d.kind.value,
+                        d.id,
+                        repository_ids[d.repository],
+                        d.state,
+                        sorted(label_ids[d.repository, name] for name in d.labels),
+                        vector_literal(d.vector),
+                    ),
                 )
 
 

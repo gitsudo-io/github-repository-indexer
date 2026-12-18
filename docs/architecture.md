@@ -343,8 +343,11 @@ The lexical index is a column of `pull_requests`. The hash of the embedded text 
 | `pull_requests` | `tsv` | A `tsvector` that the database makes from `title` (weight A) and `body` (weight B), with the `english` configuration. A GIN index serves it. A word in the title ranks higher than the same word in the body. It is cheap, so it is a column of the row, and no text is copied |
 | `pull_request_search` | `pull_request_id` | The primary key. It references `pull_requests`, with no `ON DELETE` rule |
 | `pull_request_search` | `content_hash` | The SHA-256 of the text that was embedded: the title, a blank line, and the body. If the hash of the current text is not the same, the row is out of date |
-| `item_embeddings` | `kind`, `id`, `repository_id` | The key is (`kind`, `id`). It has no foreign key, because `id` points to one of two tables. `repository_id` serves the filter of the repository. The state and the labels are not here: they change with events that the indexer does not see |
+| `item_embeddings` | `kind`, `id`, `repository_id` | The key is (`kind`, `id`). It has no foreign key, because `id` points to one of two tables. A btree index on (`repository_id`, `kind`) serves the filters of the repository and the kind |
+| `item_embeddings` | `state`, `label_ids` | A copy of the state of the item, and the sorted IDs of its labels (`bigint[]`, with a GIN index). With them, a filtered search reads one table. The projection of the item and the indexer keep them current (see below). The table has `fillfactor = 80`, so that a change of state is an update in the same page |
 | `item_embeddings` | `embedding` | `vector(1024)`, from Qwen3-Embedding-0.6B. An HNSW index with `vector_cosine_ops` (`m = 16`, `ef_construction = 100`) serves the search by cosine distance (`<=>`). The indexer writes it in the same transaction as the search row. An item that is not embedded has no row |
+
+The copies of the state and of the labels have two writers. The statements `SYNC_PULL_REQUEST_EMBEDDING` and `SYNC_ISSUE_EMBEDDING` (`pull_request_sql.py`, `issue_sql.py`) run in the job after the item and its label links are written, and in `scripts/rebuild-tables.py`. They read the values from the item tables, so an old event cannot undo a newer state, and they write a row only when a value is different. The indexer copies the values when it writes a new vector. Because a label is an ID, a rename of a label changes nothing here.
 
 Migration `0005-create-pull-request-search.sql` adds the column `tsv`, makes the table and the extension `vector`. Migration `0014-create-item-embeddings.sql` moves the embeddings to `item_embeddings`. The Postgres image is `pgvector/pgvector:pg17`.
 
@@ -389,7 +392,7 @@ flowchart LR
 
 1. In one transaction, it sets `hnsw.ef_search` (the bigger of 100 and twice the number of results, up to 1,000), `hnsw.iterative_scan` (`relaxed_order`) and `plan_cache_mode` (`force_custom_plan`, so that the planner uses the index).
 2. If the request has a repository, the adapter turns its name into an ID first. The planner then knows the size of the repository.
-3. It reads `item_embeddings` by the HNSW index, with the filters of the repository and the kind, and takes the best `k`. The filters of state and labels are applied after the scan, from the item tables. A `MATERIALIZED` CTE holds the result.
+3. It reads `item_embeddings` with all the filters as conditions on the columns of the table: `repository_id`, `kind`, `state`, and `label_ids && ids` for each label name. The adapter turns the names of the labels into IDs first, in the same way as the name of the repository. The planner chooses the HNSW index when most items pass the filter. When few pass, it chooses the btree index or the GIN index and sorts those rows, so the answer is exact. A `MATERIALIZED` CTE holds the result.
 4. It sorts the results again, because `relaxed_order` is not exactly in order. For a hybrid search, it fuses them with the lexical results (reciprocal rank fusion). Then it reads the hits from `items_index` by key.
 
 The results are approximate: about 99% of the exact top results. Without HNSW, the same search read every vector and took more than 60 ms for 24,000 items. Now it takes about 15 ms.
@@ -426,4 +429,4 @@ A rebuild of `pull_requests` keeps the search rows, because embedding is slow. T
 - The listener still calls the `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
 - No search for possible duplicates. The golden data exists (`eval/duplicates/`), the feature does not.
-- The filters of state and labels in the dense search are applied after the index scan. A very selective filter can give fewer results than the limit, or an exact scan (ADR 0018).
+- A very selective filter that the planner cannot serve with the btree or the GIN index can still make the HNSW scan stop early (`hnsw.max_scan_tuples`, 20,000), and give fewer results than the limit (ADR 0018).

@@ -50,6 +50,7 @@ import psycopg
 from indexer.adapters.outbound.issue_sql import (
     DELETE_ISSUE_LABELS,
     INSERT_ISSUE_LABEL,
+    SYNC_ISSUE_EMBEDDING,
     UPSERT_ISSUE,
     issue_label_params,
     issue_params,
@@ -64,6 +65,7 @@ from indexer.adapters.outbound.link_sql import (
 from indexer.adapters.outbound.pull_request_sql import (
     DELETE_PULL_REQUEST_LABELS,
     INSERT_PULL_REQUEST_LABEL,
+    SYNC_PULL_REQUEST_EMBEDDING,
     UPSERT_PULL_REQUEST,
     pull_request_label_params,
     pull_request_params,
@@ -163,6 +165,8 @@ def write_pull_request(conn: psycopg.Connection, snapshot: Snapshot, report: Rep
         conn.execute(DELETE_PULL_REQUEST_LABELS, (snapshot.pull_request_id,))
         for label in snapshot.labels:
             conn.execute(INSERT_PULL_REQUEST_LABEL, pull_request_label_params(snapshot, label))
+        # `item_embeddings` has the state and the labels too (ADR 0018).
+        conn.execute(SYNC_PULL_REQUEST_EMBEDDING, (snapshot.pull_request_id,))
 
 
 def write_issue(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:
@@ -174,6 +178,7 @@ def write_issue(conn: psycopg.Connection, snapshot: Snapshot, report: Report) ->
         conn.execute(DELETE_ISSUE_LABELS, (snapshot.issue_id,))
         for label in snapshot.labels:
             conn.execute(INSERT_ISSUE_LABEL, issue_label_params(snapshot, label))
+        conn.execute(SYNC_ISSUE_EMBEDDING, (snapshot.issue_id,))
 
 
 def write_links(conn: psycopg.Connection, snapshot: Snapshot, report: Report) -> None:

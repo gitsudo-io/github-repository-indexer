@@ -3,6 +3,8 @@
 from collections.abc import Sequence
 from typing import Any, LiteralString
 
+from psycopg import sql
+from psycopg.abc import Query
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -61,27 +63,25 @@ lexical AS (
 
 # The dense part reads `item_embeddings`, which has one HNSW index for all the items (ADR 0018).
 # An order by distance over the view `items_index` cannot use an index, so the part does not use
-# `candidates`. The repository and the kind are columns of the table. `_run` turns the name of the
-# repository into its ID first: with a value in the query, the planner knows how many rows the
-# repository has, and it uses the HNSW index for a big repository and the btree index for a small
-# one. With a subquery for the ID, it guesses, and it did not use the HNSW index for a big one.
-# The state and the labels are read from the item tables, after the index scan:
-# `hnsw.iterative_scan` makes the scan go on until enough rows pass. With a very selective filter,
-# the planner chooses the btree index or a full scan, and the result is exact. The results of an
-# HNSW scan are approximate and not exactly in order (`relaxed_order`), so the outer query sorts
-# them again, from a `MATERIALIZED` CTE.
+# `candidates`. The table has the columns of every filter: the repository, the kind, the state
+# and the IDs of the labels. `_run` turns the name of the repository and the names of the labels
+# into IDs first. With a value in the query, the planner knows how many rows pass the filter:
+# it uses the HNSW index for a filter that most items pass, and the btree index or the GIN index
+# (then it sorts the few rows, and the result is exact) for a filter that few items pass.
+# `hnsw.iterative_scan` makes the HNSW scan go on until enough rows pass. The results of an HNSW
+# scan are approximate and not exactly in order (`relaxed_order`), so the outer query sorts them
+# again, from a `MATERIALIZED` CTE.
+#
+# An item must have all the labels. A label name can belong to labels of more than one
+# repository, so the test for one name is `label_ids && ids`, with all the IDs of the name. There
+# is one test for each name, and `LABELS_TOKEN` marks where `_run` puts them.
+LABELS_TOKEN: LiteralString = "/*LABELS*/"
+
 DENSE_FILTERS = """
       AND (%(repository_id)s::bigint IS NULL OR e.repository_id = %(repository_id)s)
       AND (%(kind)s::text IS NULL OR e.kind = %(kind)s)
-      AND (%(state)s::text IS NULL OR EXISTS (
-          SELECT 1 FROM items_index i
-          WHERE i.kind = e.kind AND i.id = e.id AND i.state = %(state)s))
-      AND (cardinality(%(labels)s::text[]) = 0 OR (
-          SELECT count(DISTINCT l.name)
-          FROM item_labels il
-          JOIN labels l ON l.id = il.label_id
-          WHERE il.kind = e.kind AND il.id = e.id AND l.name = ANY(%(labels)s::text[])
-      ) = cardinality(%(labels)s::text[]))
+      AND (%(state)s::text IS NULL OR e.state = %(state)s)
+      /*LABELS*/
 """
 
 DENSE = f"""
@@ -220,6 +220,10 @@ SIMILAR_SQL: LiteralString = (
     f"ranked AS (SELECT * FROM dense UNION ALL SELECT * FROM lexical){SIMILAR_SELECT_HITS}"
 )
 
+LABEL_IDS_SQL = """
+SELECT name, array_agg(id ORDER BY id) FROM labels WHERE name = ANY(%s) GROUP BY name
+"""
+
 REPOSITORY_ID_SQL = """
 SELECT r.id FROM repositories r JOIN repository_owners o ON o.id = r.owner_id
 WHERE o.name || '/' || r.name = %s
@@ -300,13 +304,32 @@ class SearchBackendPostgresAdapter:
                     return []  # no such repository, so no item
                 repository_id = row[0]
             params = {**params, "repository_id": repository_id}
+            query: Query = statement
+            if LABELS_TOKEN in statement:  # a dense part: it tests the label IDs of the table
+                names = tuple(dict.fromkeys(params["labels"]))
+                label_ids: dict[str, list[int]] = {}
+                if names:
+                    cursor = await connection.execute(LABEL_IDS_SQL, (list(names),))
+                    label_ids = {name: ids for name, ids in await cursor.fetchall()}
+                    if len(label_ids) < len(names):
+                        return []  # a label that does not exist: no item has it
+                tests = [
+                    sql.SQL(" AND e.label_ids && ")
+                    + sql.Placeholder(f"label_ids_{n}")
+                    + sql.SQL("::bigint[]")
+                    for n in range(len(names))
+                ]
+                for n, name in enumerate(names):
+                    params[f"label_ids_{n}"] = label_ids[name]
+                head, _, tail = statement.partition(LABELS_TOKEN)
+                query = sql.SQL(head) + sql.Composed(tests) + sql.SQL(tail)
             await connection.execute(
                 "SELECT set_config('hnsw.ef_search', %s, true),"
                 " set_config('hnsw.iterative_scan', 'relaxed_order', true),"
                 " set_config('plan_cache_mode', 'force_custom_plan', true)",
                 (str(ef_search),),
             )
-            cursor = await connection.cursor(row_factory=dict_row).execute(statement, params)
+            cursor = await connection.cursor(row_factory=dict_row).execute(query, params)
             rows = await cursor.fetchall()
         return [to_hit(row) for row in rows]
 

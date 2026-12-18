@@ -40,6 +40,25 @@ ON CONFLICT DO NOTHING
 """
 
 
+# The sorted IDs of the labels of an issue `i`. It is the value of `item_embeddings.label_ids`.
+ISSUE_LABEL_IDS = """coalesce((SELECT array_agg(il.label_id ORDER BY il.label_id)
+                 FROM issue_labels il WHERE il.issue_id = i.id), '{}')"""
+
+# The same as `SYNC_PULL_REQUEST_EMBEDDING`, for an issue (see `pull_request_sql.py`).
+SYNC_ISSUE_EMBEDDING = f"""
+UPDATE item_embeddings e
+SET repository_id = n.repository_id, state = n.state, label_ids = n.label_ids
+FROM (
+    SELECT i.id, i.repository_id, i.state, {ISSUE_LABEL_IDS} AS label_ids
+    FROM issues i
+    WHERE i.id = %s
+) n
+WHERE e.kind = 'issue' AND e.id = n.id
+  AND (e.repository_id, e.state, e.label_ids)
+      IS DISTINCT FROM (n.repository_id, n.state, n.label_ids)
+"""
+
+
 def issue_label_params(snapshot: IssueSnapshot, label: LabelSnapshot) -> tuple:
     return (snapshot.issue_id, label.id)
 

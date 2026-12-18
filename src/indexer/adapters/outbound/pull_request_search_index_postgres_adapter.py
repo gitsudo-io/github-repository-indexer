@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from psycopg_pool import AsyncConnectionPool
 
+from indexer.adapters.outbound.pull_request_sql import PULL_REQUEST_LABEL_IDS
 from indexer.domain.pull_request_search import IndexablePullRequest
 
 SEARCH_TEXT = (
@@ -31,12 +32,16 @@ ON CONFLICT (pull_request_id) DO UPDATE SET
 """
 
 # The embedding goes to `item_embeddings` in the same transaction (migration 0014).
-UPSERT_EMBEDDING = """
-INSERT INTO item_embeddings (kind, id, repository_id, embedding)
-SELECT 'pull_request', p.id, p.repository_id, %s::vector
+UPSERT_EMBEDDING = f"""
+INSERT INTO item_embeddings (kind, id, repository_id, state, label_ids, embedding)
+SELECT 'pull_request', p.id, p.repository_id, p.state, {PULL_REQUEST_LABEL_IDS}, %s::vector
 FROM pull_requests p
 WHERE p.id = %s
-ON CONFLICT (kind, id) DO UPDATE SET embedding = EXCLUDED.embedding
+ON CONFLICT (kind, id) DO UPDATE SET
+    repository_id = EXCLUDED.repository_id,
+    state = EXCLUDED.state,
+    label_ids = EXCLUDED.label_ids,
+    embedding = EXCLUDED.embedding
 """
 
 
