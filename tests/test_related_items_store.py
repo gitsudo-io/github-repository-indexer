@@ -2,12 +2,14 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
 import pytest
 from fakes import InMemoryRelatedItemsStore, SearchDocument
 from postgres_support import apply_migrations, fresh_database, needs_postgres
+from psycopg import sql
 from psycopg_pool import AsyncConnectionPool
 from test_search_backend import PostgresHarness, doc
 
@@ -19,7 +21,7 @@ from indexer.adapters.outbound.related_items_store_postgres_adapter import (
 )
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.search import ItemKind, SearchHit
-from indexer.ports.related_items_store import RelatedItemsStore, StoredRelated
+from indexer.ports.related_items_store import PendingSelection, RelatedItemsStore, StoredRelated
 
 PR = ItemKind.PULL_REQUEST
 ISSUE = ItemKind.ISSUE
@@ -254,3 +256,113 @@ def test_a_deleted_target_drops_out_and_pending_covers_issues() -> None:
             conn.execute("DELETE FROM pull_requests")
 
         assert harness.call(lambda s: s.get(ISSUE, 1)).hits == []
+
+
+def day(number: int) -> datetime:
+    return datetime(2026, 1, number, 12, tzinfo=UTC)
+
+
+def pending_by_time(url: str) -> PostgresStoreHarness:
+    """Five items: the days are the days of January 2026, and the issue is the fourth."""
+    harness = PostgresStoreHarness(url)
+    harness.load(
+        [
+            doc(1, "One", "Body"),
+            doc(2, "Two", "Body"),
+            doc(3, "Three", "Body", repository="gitsudo-io/other"),
+            doc(1, "Four", "Body", kind=ISSUE, number=4),
+            doc(4, "Five", "Body"),
+        ]
+    )
+    with psycopg.connect(url, autocommit=True) as conn:
+        for table, id_, number in [
+            ("pull_requests", 1, 1),
+            ("pull_requests", 2, 2),
+            ("pull_requests", 3, 3),
+            ("issues", 1, 4),
+            ("pull_requests", 4, 5),
+        ]:
+            conn.execute(
+                sql.SQL("UPDATE {} SET created_at = %s WHERE id = %s").format(
+                    sql.Identifier(table)
+                ),
+                (day(number), id_),
+            )
+    return harness
+
+
+@needs_postgres
+@pytest.mark.parametrize(
+    ("selection", "limit", "expected"),
+    [
+        (PendingSelection(), 10, [(PR, 1), (PR, 2), (PR, 3), (ISSUE, 1), (PR, 4)]),
+        (
+            PendingSelection(direction="backward"),
+            10,
+            [(PR, 4), (ISSUE, 1), (PR, 3), (PR, 2), (PR, 1)],
+        ),
+        (PendingSelection(), 2, [(PR, 1), (PR, 2)]),
+        (PendingSelection(direction="backward"), 2, [(PR, 4), (ISSUE, 1)]),
+        (
+            PendingSelection(repository="gitsudo-io/indexer"),
+            10,
+            [(PR, 1), (PR, 2), (ISSUE, 1), (PR, 4)],
+        ),
+        (PendingSelection(repository="gitsudo-io/other"), 10, [(PR, 3)]),
+        # The bounds are not included: day 2 and day 4 are the days of two items.
+        (PendingSelection(after=day(2)), 10, [(PR, 3), (ISSUE, 1), (PR, 4)]),
+        (PendingSelection(before=day(4)), 10, [(PR, 1), (PR, 2), (PR, 3)]),
+        (PendingSelection(after=day(2), before=day(4)), 10, [(PR, 3)]),
+        (PendingSelection(first=2), 10, [(PR, 1), (PR, 2)]),
+        (PendingSelection(last=2), 10, [(ISSUE, 1), (PR, 4)]),
+        (PendingSelection(first=2, direction="backward"), 10, [(PR, 2), (PR, 1)]),
+        (PendingSelection(last=2, direction="backward"), 10, [(PR, 4), (ISSUE, 1)]),
+        (PendingSelection(first=2, after=day(1)), 10, [(PR, 2), (PR, 3)]),
+        (PendingSelection(last=2, before=day(5)), 10, [(PR, 3), (ISSUE, 1)]),
+        (
+            PendingSelection(last=2, repository="gitsudo-io/indexer", direction="backward"),
+            10,
+            [(PR, 4), (ISSUE, 1)],
+        ),
+        # The limit of the call still counts.
+        (PendingSelection(last=3), 1, [(PR, 4)]),
+        (PendingSelection(first=1), 5, [(PR, 1)]),
+    ],
+)
+def test_pending_follows_the_selection(
+    selection: PendingSelection, limit: int, expected: list[tuple[ItemKind, int]]
+) -> None:
+    with fresh_database() as url:
+        apply_migrations(url)
+        harness = pending_by_time(url)
+
+        assert harness.call(lambda s: s.pending(limit, selection)) == expected
+
+
+@needs_postgres
+def test_pending_leaves_out_an_item_with_a_current_list_and_raises_for_an_unknown_repository() -> (
+    None
+):
+    with fresh_database() as url:
+        apply_migrations(url)
+        harness = pending_by_time(url)
+        current = IndexablePullRequest(2, "Two", "Body").content_hash
+        harness.call(lambda s: s.save(PR, 2, current, []))
+
+        assert harness.call(lambda s: s.pending(10, PendingSelection(first=2))) == [
+            (PR, 1),
+            (PR, 3),
+        ]
+        with pytest.raises(LookupError, match="gitsudo-io/nothing"):
+            harness.call(lambda s: s.pending(10, PendingSelection(repository="gitsudo-io/nothing")))
+
+
+def test_a_selection_must_make_sense() -> None:
+    with pytest.raises(ValueError, match="first and last"):
+        PendingSelection(first=1, last=1)
+    with pytest.raises(ValueError, match="1 or more"):
+        PendingSelection(last=0)
+    with pytest.raises(ValueError, match="earlier"):
+        PendingSelection(after=day(3), before=day(3))
+    with pytest.raises(ValueError, match="forward or backward"):
+        PendingSelection(direction="sideways")  # pyright: ignore[reportArgumentType]

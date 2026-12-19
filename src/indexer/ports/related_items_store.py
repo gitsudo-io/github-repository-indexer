@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from indexer.domain.search import ItemKind, SearchHit
 
@@ -16,6 +16,37 @@ class StoredRelated:
     computed_at: datetime
     hits: list[SearchHit]
     """In rank order. They have the current title and state of each related item."""
+
+
+@dataclass(frozen=True)
+class PendingSelection:
+    """Which pending items `pending` gives. With no field set, it gives all of them.
+
+    `repository` is `owner/name`. `after` and `before` limit the time when the item was created
+    (the two bounds are not included). `first` and `last` keep the oldest or the newest items of
+    those that are left. You can set only one of them. `direction` is the order of the result:
+    `forward` is from the oldest item to the newest, and `backward` is from the newest to the
+    oldest. It does not choose which items are in the result.
+    """
+
+    repository: str | None = None
+    after: datetime | None = None
+    before: datetime | None = None
+    first: int | None = None
+    last: int | None = None
+    direction: Literal["forward", "backward"] = "forward"
+
+    def __post_init__(self) -> None:
+        if self.direction not in ("forward", "backward"):
+            raise ValueError(f"direction must be forward or backward, not {self.direction!r}")
+        for name in ("first", "last"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ValueError(f"{name} must be 1 or more, not {value}")
+        if self.first is not None and self.last is not None:
+            raise ValueError("first and last cannot be used together")
+        if self.after is not None and self.before is not None and self.after >= self.before:
+            raise ValueError("after must be earlier than before")
 
 
 class RelatedItemsStore(Protocol):
@@ -39,9 +70,17 @@ class RelatedItemsStore(Protocol):
         """
         ...
 
-    async def pending(self, limit: int) -> list[tuple[ItemKind, int]]:
+    async def pending(
+        self, limit: int, selection: PendingSelection | None = None
+    ) -> list[tuple[ItemKind, int]]:
         """Give up to `limit` indexed items that have no list, or whose list was computed from
-        another text than the current title and body."""
+        another text than the current title and body.
+
+        The items are in the order of their creation time (then kind and ID), the oldest first, or
+        the newest first if the `selection` has the direction `backward`. With `first` or `last`,
+        there are at most that many items. Raises `LookupError` if the repository of the
+        selection is not known.
+        """
         ...
 
     async def clear(self) -> None:

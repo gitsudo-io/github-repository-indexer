@@ -7,7 +7,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.domain.search import ItemKind, SearchHit
-from indexer.ports.related_items_store import StoredRelated
+from indexer.ports.related_items_store import PendingSelection, StoredRelated
 
 # The header is on the search table of each kind.
 SELECT_HEADER: dict[ItemKind, LiteralString] = {
@@ -53,21 +53,57 @@ VALUES (%s, %s, %s, %s, %s, %s, %s)
 """
 
 # The hash is the one of `IndexablePullRequest.content_hash` and `IndexableIssue.content_hash`.
-SELECT_PENDING = """
-SELECT i.kind, i.id
-FROM items_index i
-JOIN (
-    SELECT 'pull_request' AS kind, pull_request_id AS id, related_content_hash
-    FROM pull_request_search
-    UNION ALL
-    SELECT 'issue', issue_id, related_content_hash FROM issue_search
-) h ON h.kind = i.kind AND h.id = i.id
-WHERE i.embedding IS NOT NULL
-  AND h.related_content_hash IS DISTINCT FROM encode(sha256(convert_to(
-      CASE WHEN coalesce(i.body, '') = '' THEN i.title ELSE i.title || E'\\n\\n' || i.body END,
-      'UTF8')), 'hex')
-ORDER BY i.kind, i.id
-LIMIT %s
+# The time of an item is `created_at` of the pull request or the issue (`items_index` has only
+# `updated_at`). The bounds `after` and `before` are not included.
+PENDING = """
+WITH pending AS (
+    SELECT i.kind, i.id, c.created_at
+    FROM items_index i
+    JOIN (
+        SELECT 'pull_request' AS kind, id, created_at FROM pull_requests
+        UNION ALL
+        SELECT 'issue', id, created_at FROM issues
+    ) c ON c.kind = i.kind AND c.id = i.id
+    JOIN (
+        SELECT 'pull_request' AS kind, pull_request_id AS id, related_content_hash
+        FROM pull_request_search
+        UNION ALL
+        SELECT 'issue', issue_id, related_content_hash FROM issue_search
+    ) h ON h.kind = i.kind AND h.id = i.id
+    WHERE i.embedding IS NOT NULL
+      AND h.related_content_hash IS DISTINCT FROM encode(sha256(convert_to(
+          CASE WHEN coalesce(i.body, '') = '' THEN i.title ELSE i.title || E'\\n\\n' || i.body END,
+          'UTF8')), 'hex')
+      AND (%(repository)s::text IS NULL OR i.repository = %(repository)s)
+      AND (%(after)s::timestamptz IS NULL OR c.created_at > %(after)s)
+      AND (%(before)s::timestamptz IS NULL OR c.created_at < %(before)s)
+)
+"""
+
+ORDER: dict[str, LiteralString] = {
+    "forward": "created_at, kind, id",
+    "backward": "created_at DESC, kind DESC, id DESC",
+}
+
+
+def pending_statement(selection: PendingSelection) -> LiteralString:
+    """The statement of `pending`. `first` or `last` picks the items, and `direction` sorts them."""
+    order = ORDER[selection.direction]
+    if selection.first is None and selection.last is None:
+        return f"{PENDING} SELECT kind, id FROM pending ORDER BY {order} LIMIT %(limit)s"
+    picked = ORDER["forward" if selection.first is not None else "backward"]
+    return f"""{PENDING}
+SELECT kind, id
+FROM (
+    SELECT kind, id, created_at FROM pending ORDER BY {picked} LIMIT %(limit)s
+) picked
+ORDER BY {order}
+"""
+
+
+REPOSITORY_KNOWN = """
+SELECT 1 FROM repositories r JOIN repository_owners o ON o.id = r.owner_id
+WHERE o.name || '/' || r.name = %s
 """
 
 
@@ -112,9 +148,24 @@ class RelatedItemsStorePostgresAdapter:
                     ),
                 )
 
-    async def pending(self, limit: int) -> list[tuple[ItemKind, int]]:
+    async def pending(
+        self, limit: int, selection: PendingSelection | None = None
+    ) -> list[tuple[ItemKind, int]]:
+        selection = selection or PendingSelection()
+        statement = pending_statement(selection)
+        limit = min(limit, selection.first or selection.last or limit)
+        params = {
+            "repository": selection.repository,
+            "after": selection.after,
+            "before": selection.before,
+            "limit": limit,
+        }
         async with self._pool.connection() as connection:
-            cursor = await connection.execute(SELECT_PENDING, (limit,))
+            if selection.repository is not None:
+                cursor = await connection.execute(REPOSITORY_KNOWN, (selection.repository,))
+                if await cursor.fetchone() is None:
+                    raise LookupError(f"The repository {selection.repository} is not known")
+            cursor = await connection.execute(statement, params)
             return [(ItemKind(kind), item_id) for kind, item_id in await cursor.fetchall()]
 
     async def clear(self) -> None:
