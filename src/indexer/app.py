@@ -22,7 +22,6 @@ from indexer.adapters.outbound.delivery_store_postgres_adapter import (
 from indexer.adapters.outbound.delivery_store_with_copies_adapter import (
     DeliveryStoreWithCopiesAdapter,
 )
-from indexer.adapters.outbound.embedder_qwen3_adapter import EmbedderQwen3Adapter
 from indexer.adapters.outbound.issue_projection_postgres_adapter import (
     IssueProjectionPostgresAdapter,
 )
@@ -35,6 +34,7 @@ from indexer.adapters.outbound.job_runner_pykka_adapter import JobRunnerPykkaAda
 from indexer.adapters.outbound.link_projection_postgres_adapter import (
     LinkProjectionPostgresAdapter,
 )
+from indexer.adapters.outbound.models import make_embedder, make_reranker
 from indexer.adapters.outbound.postgres_readiness_check import PostgresReadinessCheck
 from indexer.adapters.outbound.pull_request_projection_postgres_adapter import (
     PullRequestProjectionPostgresAdapter,
@@ -45,7 +45,7 @@ from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import
 from indexer.adapters.outbound.related_items_store_postgres_adapter import (
     RelatedItemsStorePostgresAdapter,
 )
-from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK, RerankerQwen3Adapter
+from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK
 from indexer.adapters.outbound.search_backend_postgres_adapter import (
     SearchBackendPostgresAdapter,
 )
@@ -170,11 +170,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if embedder is None and pool is not None:
         # The model loads on the first use, so this costs nothing at start-up. The jobs and the
         # search share this one embedder.
-        embedder = EmbedderQwen3Adapter()
+        embedder = make_embedder()
         app.state.embedder = embedder
     if app.state.search is None and pool is not None and embedder is not None:
         # The reranker loads its model on the first search with `rerank`, like the embedder.
-        app.state.reranker = app.state.reranker or RerankerQwen3Adapter(task=SEARCH_TASK)
+        app.state.reranker = app.state.reranker or make_reranker(task=SEARCH_TASK)
         backend = SearchBackendPostgresAdapter(pool)
         app.state.search = SearchItems(
             backend, embedder, RerankingSearchBackend(backend, app.state.reranker)
@@ -183,7 +183,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if related_reranker is None and pool is not None:
         # This reranker has the task "related item", so it is not the one of the search.
         # The route and the `related` jobs share it: it has a thread lock.
-        related_reranker = RerankerQwen3Adapter()
+        related_reranker = make_reranker()
     if app.state.find_related is None and pool is not None:
         app.state.find_related = FindRelatedItems(
             SearchBackendPostgresAdapter(pool),

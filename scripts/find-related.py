@@ -28,7 +28,7 @@ import psycopg
 from psycopg_pool import AsyncConnectionPool
 
 from indexer.adapters.outbound.item_links_postgres_adapter import ItemLinksPostgresAdapter
-from indexer.adapters.outbound.reranker_qwen3_adapter import RerankerQwen3Adapter
+from indexer.adapters.outbound.models import make_reranker
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.search import ItemKind, SearchFilters, SearchHit
 from indexer.ports.item_links import ItemLinks
@@ -117,7 +117,7 @@ async def main_async(url: str, args: argparse.Namespace) -> bool:
         await pool.open()
         return await run(
             SearchBackendPostgresAdapter(pool),
-            None if args.no_rerank else RerankerQwen3Adapter(),
+            None if args.no_rerank else make_reranker(),
             repository,
             number,
             filters=SearchFilters(

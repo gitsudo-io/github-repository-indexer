@@ -34,7 +34,7 @@ from collections.abc import Sequence
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
-from indexer.adapters.outbound.embedder_qwen3_adapter import EmbedderQwen3Adapter
+from indexer.adapters.outbound.models import make_embedder
 from indexer.adapters.outbound.pull_request_search_index_postgres_adapter import (
     PullRequestSearchIndexPostgresAdapter,
 )
@@ -47,7 +47,7 @@ VECTOR_SIZE = 1024
 async def index(
     url: str, batch_size: int, *, rebuild: bool = False, items: Sequence[int] = ()
 ) -> int:
-    embedder = EmbedderQwen3Adapter()
+    embedder = make_embedder()
     if embedder.dimensions != VECTOR_SIZE:
         raise RuntimeError(
             f"The model gives {embedder.dimensions} numbers, and the column has {VECTOR_SIZE}."

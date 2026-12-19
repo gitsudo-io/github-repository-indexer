@@ -379,7 +379,9 @@ flowchart LR
 | `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL; the dense part uses the HNSW index) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
 | `Reranker` | Port (outbound; scores a query and documents) | `src/indexer/ports/reranker.py` |
 | `RerankingSearchBackend` | A `SearchBackend` that reranks the results of another one | `src/indexer/services/reranking_search_backend.py` |
-| `RerankerQwen3Adapter` | Adapter (outbound; Qwen3-Reranker, yes/no probability) | `src/indexer/adapters/outbound/reranker_qwen3_adapter.py` |
+| `RerankerMlxAdapter`, `RerankerQwen3Adapter` | Adapters (outbound; Qwen3-Reranker, yes/no probability, with MLX or PyTorch, ADR 0019) | `src/indexer/adapters/outbound/reranker_mlx_adapter.py`, `reranker_qwen3_adapter.py` |
+| `EmbedderMlxAdapter`, `EmbedderQwen3Adapter` | Adapters (outbound; Qwen3-Embedding, with MLX or PyTorch) | `src/indexer/adapters/outbound/embedder_mlx_adapter.py`, `embedder_qwen3_adapter.py` |
+| `make_embedder`, `make_reranker` | Choose the adapters from `INDEXER_MODEL_BACKEND` | `src/indexer/adapters/outbound/models.py` |
 | `SearchItems` | Use case (embeds the query, asks the backend) | `src/indexer/services/search_items.py` |
 | `GET` and `POST /search` | Adapter (inbound) | `src/indexer/search.py` |
 | `LabelledQuery`, `VariantReport`, recall, MRR, percentiles | Domain (the measures of a search) | `src/indexer/domain/evaluation.py` |
@@ -401,7 +403,7 @@ The results are approximate: about 99% of the exact top results. Without HNSW, t
 
 `/find-related/{owner}/{repository}/{number}` returns the issues and pull requests that are like the given item (ADR 0014). `FindRelatedItems` and `ComputeRelatedItems` (`src/indexer/services/`), the port `RelatedItemsStore` and its Postgres adapter, and the jobs `related` and `issue_related` make it.
 
-- `SearchBackend.similar` gives the candidates from the embedding only (ADR 0017). The reranker (`RerankerQwen3Adapter`) puts the best 20 in order, and the best 10 are the list.
+- `SearchBackend.similar` gives the candidates from the embedding only (ADR 0017). The reranker (the `Reranker` port) puts the best 20 in order, and the best 10 are the list.
 - The default list is computed in a job, and stored in `related_items` with the hash of the text of the source. The route reads it, and computes a list in the request only for a different request or a missing list. A change refreshes the lists of its neighbours.
 - Recorded links (`item_links`, the port `ItemLinks`) come first in the answer (ADR 0015). They come from a closing keyword in a pull request, from the links that GitHub records, and from the events `issue_relates_to`.
 - `word_stats` counts how common each word is. It serves the search by words for a source that has no embedding yet.

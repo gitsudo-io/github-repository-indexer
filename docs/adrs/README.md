@@ -34,3 +34,4 @@ Short records of the design decisions that are hard to change, or that a new rea
 | [0016](0016-claim-jobs-only-for-a-free-worker.md) | The dispatcher claims jobs only for a free worker | Accepted |
 | [0017](0017-related-items-come-from-the-embedding-only.md) | The candidates of related items come from the embedding only | Accepted |
 | [0018](0018-dense-search-uses-one-hnsw-index.md) | The dense search uses one HNSW index, over a table of the embeddings | Accepted |
+| [0019](0019-local-inference-uses-mlx-on-apple-hardware.md) | Local inference uses MLX on Apple hardware | Accepted |

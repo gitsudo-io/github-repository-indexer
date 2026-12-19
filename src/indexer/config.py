@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+ModelBackend = Literal["auto", "mlx", "torch"]
 LogLevel = Literal["critical", "error", "warning", "info", "debug", "trace"]
 
 
@@ -31,6 +32,8 @@ class Settings(BaseSettings):
     tmp_dir: Path = Path("tmp")
     database_url: SecretStr | None = None
     save_delivery_files: bool = False
+    model_backend: ModelBackend = "auto"
+    """The library that runs the models: see `adapters/outbound/models.py`."""
     job_workers: int = 2
     job_max_keys: int = 16
     job_debounce_ms: int = 100

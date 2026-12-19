@@ -247,6 +247,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
 | `INDEXER_SAVE_DELIVERY_FILES` | `false` | When `true`, the application also saves each delivery as files in `INDEXER_TMP_DIR` (section 7), next to the row in Postgres (see 7.2). Postgres is always the main store |
 | `INDEXER_TMP_DIR` | `tmp` | Folder for the delivery files, when `INDEXER_SAVE_DELIVERY_FILES` is `true` (see 7.2) |
+| `INDEXER_MODEL_BACKEND` | `auto` | The library that runs the models: `mlx`, `torch` or `auto` (MLX when it is installed, see section 10.9) |
 | `INDEXER_JOB_WORKERS` | `2` | The number of worker threads. Each takes one batch at a time |
 | `INDEXER_JOB_MAX_KEYS` | `16` | The most pull requests that one claim takes, and so the most texts in one embedding call |
 | `INDEXER_JOB_DEBOUNCE_MS` | `100` | The time that the dispatcher waits after a webhook before it claims, so that events that arrive together become one batch |
@@ -652,7 +653,7 @@ The tests are in `tests/test_local_redelivery.py`. They write the files with the
 
 ### 10.3 Index the pull requests for search
 
-`pull_requests` has a `tsvector` column that the database fills. `pull_request_search` is a projection of `pull_requests`: it has the hash of the text that was embedded. The embedding itself is in `item_embeddings`, one table for both kinds, with the HNSW index (ADR 0018). The script `scripts/index-pull-requests.py` fills both tables in one transaction. It needs the extra `embedding` (torch and sentence-transformers) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
+`pull_requests` has a `tsvector` column that the database fills. `pull_request_search` is a projection of `pull_requests`: it has the hash of the text that was embedded. The embedding itself is in `item_embeddings`, one table for both kinds, with the HNSW index (ADR 0018). The script `scripts/index-pull-requests.py` fills both tables in one transaction. It needs the extra `embedding` (torch and sentence-transformers, and on a Mac with an Apple chip also `mlx-lm`, see section 10.9) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
 
 ```sh
 uv sync --extra embedding
@@ -775,7 +776,9 @@ uv run scripts/benchmark.py --mode hybrid --rerank off --duration 60 --concurren
 A reranker reads a query and a document together, and gives a score from 0 to 1. It is slower than the embedder but more exact, so use it on a short list of candidates, not on the whole corpus. `/search` uses it when a request has `rerank=true` (section 10.6, ADR 0010). Stage 4.2 and later will use it too.
 
 - The port is `Reranker.score(query, documents)`. It returns one score for each document, in the same order. It does not sort.
-- `RerankerQwen3Adapter` runs `Qwen/Qwen3-Reranker-0.6B` on this machine. It needs `uv sync --extra embedding`. The first use downloads the model, and it loads on the first call. The model answers `yes` or `no`, and the score is the probability of `yes`. The task text is the argument `task` (the default asks whether two pull requests are related). A document is cut at 1024 tokens; the task and the query are never cut.
+- Two adapters run `Qwen/Qwen3-Reranker-0.6B` on this machine: `RerankerMlxAdapter` (MLX, `float16`, only on a Mac with an Apple chip) and `RerankerQwen3Adapter` (PyTorch, `float32`). The embedder has the same pair, `EmbedderMlxAdapter` and `EmbedderQwen3Adapter`. `INDEXER_MODEL_BACKEND` chooses them for the service and the scripts (ADR 0019). The vectors of the two embedders are comparable.
+- The rest of this item is true for both. It needs `uv sync --extra embedding`. The first use downloads the model, and it loads on the first call. The model answers `yes` or `no`, and the score is the probability of `yes`. The task text is the argument `task` (the default asks whether two pull requests are related). A document is cut at 1024 tokens; the task and the query are never cut.
+- The next times are for PyTorch. On the same laptop, MLX was about 4 times faster.
 - On a laptop, 10 titles take about 0.7 to 0.9 seconds, and 10 titles with 800 characters of body take about 2 seconds. `/search` uses a different task text, `SEARCH_TASK` (the query is a phrase, not an item).
 - The task asks if two pull requests are related. A plain search phrase against a title gets low scores, but the order is still useful. Use a pull request as the query for the best results.
 - The tests are in `tests/test_reranker.py`: one contract, run on `FakeReranker` always and on the real model with `uv run --extra embedding pytest -m slow tests/test_reranker.py`.

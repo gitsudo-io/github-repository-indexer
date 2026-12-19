@@ -30,10 +30,18 @@ def make_qwen3_reranker() -> Reranker:
     return RerankerQwen3Adapter(device="cpu")
 
 
+def make_mlx_reranker() -> Reranker:
+    pytest.importorskip("mlx_lm")
+    from indexer.adapters.outbound.reranker_mlx_adapter import RerankerMlxAdapter
+
+    return RerankerMlxAdapter()
+
+
 @pytest.fixture(
     params=[
         pytest.param(make_fake_reranker, id="fake"),
         pytest.param(make_qwen3_reranker, id="qwen3", marks=pytest.mark.slow),
+        pytest.param(make_mlx_reranker, id="mlx", marks=pytest.mark.slow),
     ]
 )
 def reranker(request: pytest.FixtureRequest) -> Reranker:
@@ -70,9 +78,16 @@ def test_the_same_input_gives_the_same_score(reranker: Reranker) -> None:
     )
 
 
+REAL_RERANKERS = [
+    pytest.param(make_qwen3_reranker, id="qwen3"),
+    pytest.param(make_mlx_reranker, id="mlx"),
+]
+
+
 @pytest.mark.slow
-def test_a_duplicate_scores_higher_than_an_unrelated_pull_request() -> None:
-    reranker = make_qwen3_reranker()
+@pytest.mark.parametrize("make", REAL_RERANKERS)
+def test_a_duplicate_scores_higher_than_an_unrelated_pull_request(make) -> None:
+    reranker = make()
     duplicate, unrelated = score(
         reranker,
         "Retry failed webhook deliveries with a back-off",
@@ -85,7 +100,8 @@ def test_a_duplicate_scores_higher_than_an_unrelated_pull_request() -> None:
 
 
 @pytest.mark.slow
-def test_a_long_document_does_not_fail() -> None:
-    reranker = make_qwen3_reranker()
+@pytest.mark.parametrize("make", REAL_RERANKERS)
+def test_a_long_document_does_not_fail(make) -> None:
+    reranker = make()
     [value] = score(reranker, QUERY, ["login bug " * 3000])
     assert 0.0 <= value <= 1.0

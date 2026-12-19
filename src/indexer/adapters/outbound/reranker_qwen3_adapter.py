@@ -79,22 +79,7 @@ class RerankerQwen3Adapter:
         import torch  # pyright: ignore[reportMissingImports]
 
         model, tokenizer, no_id, yes_id = self._load()
-        prefix_ids = tokenizer.encode(PREFIX, add_special_tokens=False)
-        suffix_ids = tokenizer.encode(SUFFIX, add_special_tokens=False)
-        rows = []
-        for document in documents:
-            # Cut the document only, so that the instruction, the query and the end of the
-            # prompt always stay.
-            document_ids = tokenizer.encode(
-                f"<Document>: {document}",
-                add_special_tokens=False,
-                truncation=True,
-                max_length=MAX_DOCUMENT_TOKENS,
-            )
-            head_ids = tokenizer.encode(
-                f"<Instruct>: {self._task}\n<Query>: {query}\n", add_special_tokens=False
-            )
-            rows.append(prefix_ids + head_ids + document_ids + suffix_ids)
+        rows = token_rows(tokenizer, self._task, query, documents)
         inputs = tokenizer.pad({"input_ids": rows}, padding=True, return_tensors="pt").to(
             model.device
         )
@@ -122,6 +107,26 @@ class RerankerQwen3Adapter:
             yes_id = int(tokenizer.convert_tokens_to_ids("yes"))
             self._loaded = (model, tokenizer, no_id, yes_id)
         return self._loaded
+
+
+def token_rows(tokenizer: Any, task: str, query: str, documents: Sequence[str]) -> list[list[int]]:
+    """Give the token IDs of the prompt of each (query, document) pair."""
+    head_ids = tokenizer.encode(PREFIX, add_special_tokens=False) + tokenizer.encode(
+        f"<Instruct>: {task}\n<Query>: {query}\n", add_special_tokens=False
+    )
+    suffix_ids = tokenizer.encode(SUFFIX, add_special_tokens=False)
+    rows = []
+    for document in documents:
+        # Cut the document only, so that the instruction, the query and the end of the prompt
+        # always stay.
+        document_ids = tokenizer.encode(
+            f"<Document>: {document}",
+            add_special_tokens=False,
+            truncation=True,
+            max_length=MAX_DOCUMENT_TOKENS,
+        )
+        rows.append(head_ids + document_ids + suffix_ids)
+    return rows
 
 
 def _best_device(torch: Any) -> str:
