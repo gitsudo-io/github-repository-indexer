@@ -51,3 +51,22 @@ def test_an_issue_and_a_pull_request_with_the_same_text_have_the_same_hash() -> 
     pull_request = IndexablePullRequest(1, "Title", "Body")
     assert issue.content_hash == pull_request.content_hash
     assert issue.content_hash != IndexableIssue(1, "Title", "Other").content_hash
+
+
+def test_run_for_indexes_only_the_listed_issues_in_batches() -> None:
+    index, indexer = make()
+
+    assert asyncio.run(indexer.run_for([3, 1], batch_size=1)) == 2
+    assert sorted(index.indexed) == [1, 3]
+    assert asyncio.run(indexer.run()) == 1
+    assert sorted(index.indexed) == [1, 2, 3]
+
+
+def test_run_for_leaves_alone_a_current_issue_and_an_unknown_id() -> None:
+    index, indexer = make()
+    asyncio.run(indexer.run_for([1]))
+    vector = index.indexed[1][1]
+
+    assert asyncio.run(indexer.run_for([1, 99])) == 0
+    assert index.indexed[1][1] == vector
+    assert asyncio.run(indexer.run_for([])) == 0

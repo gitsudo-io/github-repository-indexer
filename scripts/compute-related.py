@@ -1,7 +1,8 @@
 """Compute the related items of the issues and pull requests that have no list, or an old one.
 
 Usage: uv run --extra embedding scripts/compute-related.py [--rebuild] [--repository OWNER/NAME]
-           [--after TIME] [--before TIME] [--first N | --last N] [--direction forward|backward]
+           [--item KIND:ID ...] [--after TIME] [--before TIME] [--first N | --last N]
+           [--direction forward|backward] [--force]
 
 The service computes the list of an item in a job when its title or body changes, and again when
 a related item changes. This script makes the lists that are missing (for example the ones from
@@ -10,11 +11,15 @@ job did not make. You can run it again at any time: when everything is current, 
 
 With `--rebuild`, the script deletes all the lists first, and computes every list again (for
 example, after you change the embedding model or the reranker). You cannot use `--rebuild` with
-`--repository`, `--after`, `--before`, `--first` or `--last`, because it deletes all the lists.
+`--repository`, `--item`, `--after`, `--before`, `--first`, `--last` or `--force`, because it
+deletes all the lists (and so it computes every list again already).
 
 You can limit the work to some of the items that need a list:
 
 - `--repository OWNER/NAME` keeps the items of one repository.
+- `--item KIND:ID` keeps one item. KIND is `pull_request` or `issue`, and ID is the number that
+  GitHub gives to the item (not the number in the repository). You can use the option more than
+  once. An item that already has a current list is not computed again.
 - `--after TIME` and `--before TIME` keep the items that were created later or earlier than
   TIME. The time itself is not included. TIME is a whole number of seconds since the epoch
   (1970-01-01 00:00:00 UTC), or an ISO 8601 text such as `2026-12-01`, `2026-12-01T08:30:00Z` or
@@ -25,6 +30,10 @@ You can limit the work to some of the items that need a list:
 - `--direction` is the order of the work: `forward` (the default) goes from the oldest item to
   the newest, and `backward` goes from the newest to the oldest. It does not choose which items
   the script keeps.
+
+- `--force` also computes the items that have a current list, and replaces their lists. The other
+  options still limit the items. Unlike `--rebuild`, it does not delete a list first, so an item
+  that fails keeps its old list. An item with no embedding is still left out.
 
 The time of an item is the time when it was created on GitHub.
 
@@ -75,7 +84,8 @@ async def compute_all(
     """Compute the missing lists. Give the number of lists that were made and that failed.
 
     With a `selection`, the script keeps only some of the items that need a list. It does not
-    work with `rebuild`, which deletes all the lists.
+    work with `rebuild`, which deletes all the lists. With `selection.force`, the lists that are
+    current are computed again too.
     """
     if rebuild:
         await store.clear()
@@ -83,10 +93,13 @@ async def compute_all(
     # No queue: the script computes every list that is old, so it adds no refresh jobs.
     jobs = {kind: ComputeRelatedItems(kind, backend, store, finder) for kind in ItemKind}
     made = failed = 0
+    force = bool(selection and selection.force)
     items = await store.pending(ALL, selection)
     for number, (kind, item_id) in enumerate(items, start=1):
         try:
-            await jobs[kind].compute(item_id)
+            # `refresh` makes the job compute a list that is current. The job has no queue here,
+            # so it adds no refresh jobs.
+            await jobs[kind].compute(item_id, refresh=force)
         except Exception as error:  # one bad item must not stop the others
             write(f"error: {kind} {item_id}: {error}")
             failed += 1
@@ -124,6 +137,19 @@ def parse_time(text: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def parse_item(text: str) -> tuple[ItemKind, int]:
+    """`KIND:ID`, for example `pull_request:5918758250`."""
+    kind, separator, item_id = text.partition(":")
+    try:
+        if not separator:
+            raise ValueError(text)
+        return ItemKind(kind), int(item_id)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not an item: use KIND:ID, with KIND pull_request or issue"
+        ) from error
+
+
 def count(text: str) -> int:
     """A whole number of 1 or more."""
     try:
@@ -146,6 +172,14 @@ def main(argv: list[str] | None = None) -> int:
         "--repository", metavar="OWNER/NAME", help="only the items of this repository"
     )
     parser.add_argument(
+        "--item",
+        type=parse_item,
+        action="append",
+        default=[],
+        metavar="KIND:ID",
+        help="only this item (pull_request or issue, and its GitHub ID). You can repeat it",
+    )
+    parser.add_argument(
         "--after", type=parse_time, metavar="TIME", help="only the items created after TIME"
     )
     parser.add_argument(
@@ -159,17 +193,29 @@ def main(argv: list[str] | None = None) -> int:
         default="forward",
         help="forward: from the oldest item to the newest (the default). backward: the reverse",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="also compute the items that have a current list, and replace their lists",
+    )
     args = parser.parse_args(argv)
     try:
         selection = PendingSelection(
-            args.repository, args.after, args.before, args.first, args.last, args.direction
+            args.repository,
+            tuple(args.item),
+            args.after,
+            args.before,
+            args.first,
+            args.last,
+            args.direction,
+            args.force,
         )
     except ValueError as error:
         parser.error(str(error))
     if args.rebuild and selection != PendingSelection(direction=args.direction):
         parser.error(
             "--rebuild deletes all the lists, so it cannot be used with"
-            " --repository, --after, --before, --first or --last"
+            " --repository, --item, --after, --before, --first, --last or --force"
         )
 
     url = os.environ.get("INDEXER_DATABASE_URL")

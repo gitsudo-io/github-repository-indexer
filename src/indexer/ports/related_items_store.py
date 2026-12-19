@@ -22,19 +22,24 @@ class StoredRelated:
 class PendingSelection:
     """Which pending items `pending` gives. With no field set, it gives all of them.
 
-    `repository` is `owner/name`. `after` and `before` limit the time when the item was created
-    (the two bounds are not included). `first` and `last` keep the oldest or the newest items of
+    `repository` is `owner/name`. `items` is a list of (`kind`, `id`): only these items can be in
+    the result (an item that has a current list is still left out). `after` and `before` limit the
+    time when the item was created (the two bounds are not included). `first` and `last` keep the
+    oldest or the newest items of
     those that are left. You can set only one of them. `direction` is the order of the result:
     `forward` is from the oldest item to the newest, and `backward` is from the newest to the
     oldest. It does not choose which items are in the result.
     """
 
     repository: str | None = None
+    items: tuple[tuple[ItemKind, int], ...] = ()
     after: datetime | None = None
     before: datetime | None = None
     first: int | None = None
     last: int | None = None
     direction: Literal["forward", "backward"] = "forward"
+    force: bool = False
+    """Also give the items that have a current list (all the other limits still apply)."""
 
     def __post_init__(self) -> None:
         if self.direction not in ("forward", "backward"):
@@ -43,6 +48,8 @@ class PendingSelection:
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be 1 or more, not {value}")
+        if len(set(self.items)) != len(self.items):
+            raise ValueError("an item is in the list of items more than once")
         if self.first is not None and self.last is not None:
             raise ValueError("first and last cannot be used together")
         if self.after is not None and self.before is not None and self.after >= self.before:
@@ -74,7 +81,8 @@ class RelatedItemsStore(Protocol):
         self, limit: int, selection: PendingSelection | None = None
     ) -> list[tuple[ItemKind, int]]:
         """Give up to `limit` indexed items that have no list, or whose list was computed from
-        another text than the current title and body.
+        another text than the current title and body. With `force` in the `selection`, give the
+        indexed items that have a current list too.
 
         The items are in the order of their creation time (then kind and ID), the oldest first, or
         the newest first if the `selection` has the direction `backward`. With `first` or `last`,

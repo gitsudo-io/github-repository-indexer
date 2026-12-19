@@ -212,7 +212,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `scripts/index-issues.py` | Embeds the issues and fills `issue_search`. See section 10.3 |
-| `scripts/compute-related.py` | Computes the related lists that are missing or old, for all the items or for some of them (`--repository`, `--after`, `--before`, `--first`, `--last`, `--direction`). See section 10.10 |
+| `scripts/compute-related.py` | Computes the related lists that are missing or old, for all the items or for some of them (`--repository`, `--item`, `--after`, `--before`, `--first`, `--last`, `--direction`, `--force`). See section 10.10 |
 | `scripts/refresh-word-stats.py` | Counts how common each word is in each repository, into `word_stats` (`ndoc`, `nentry`) and `word_stats_repositories` (the number of items). Run it by hand: `uv run scripts/refresh-word-stats.py [OWNER/REPO]` |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
@@ -657,7 +657,10 @@ The tests are in `tests/test_local_redelivery.py`. They write the files with the
 uv sync --extra embedding
 uv run --extra embedding scripts/index-pull-requests.py                # new and changed pull requests
 uv run --extra embedding scripts/index-pull-requests.py --rebuild      # delete all the rows (also in item_embeddings), then embed all
+uv run --extra embedding scripts/index-pull-requests.py --item pull_request:5918758250   # only this pull request (GitHub ID)
 ```
+
+With `--item pull_request:ID` (you can repeat it), the script indexes only that pull request. `ID` is the number that GitHub gives to the pull request, the same as the `key` of a job in the `jobs` table. The rule below still applies: a pull request that is current is left alone. You cannot use `--item` with `--rebuild`, and each script accepts only its own kind (it names the other script if you give it the other kind). To index the pull requests of a failed job again, use their IDs, then run `scripts/compute-related.py` for them.
 
 The script embeds a pull request only when it has no row, or when the hash of its title and body is not the same as the saved hash. A change of state or labels needs no new embedding: the job copies the new state and labels to `item_embeddings` (and so does `scripts/rebuild-tables.py`). So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
 
@@ -665,7 +668,7 @@ The script embeds a pull request only when it has no row, or when the hash of it
 SELECT kind, id, vector_dims(embedding) FROM item_embeddings;
 ```
 
-The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the hash, the embeddings are in `item_embeddings`, and `scripts/index-issues.py [--rebuild]` fills them, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
+The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the hash, the embeddings are in `item_embeddings`, and `scripts/index-issues.py [--rebuild] [--item issue:ID ...]` fills them, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
 
 ### 10.4 The jobs inside the service
 
@@ -836,6 +839,8 @@ The script gives recall@10 and MRR over both directions of each link, with the r
   | Option | What it does |
   | --- | --- |
   | `--repository OWNER/NAME` | Only the items of this repository. The script stops with exit code 2 if the repository is not known. |
+  | `--item KIND:ID` | Only this item. KIND is `pull_request` or `issue`. ID is the number that GitHub gives to the item (the `key` of a job in the `jobs` table), not the number in the repository. You can use the option more than once. An item that already has a current list is not computed again. An item with no embedding is not computed: the indexer must embed it first. |
+  | `--force` | Also compute the items that have a current list, and replace their lists. The other options still limit the items. Unlike `--rebuild`, it does not delete a list first, so an item that fails keeps its old list. Use it after you change the reranker or the number of candidates, for only some items. |
   | `--after TIME`, `--before TIME` | Only the items that were created after or before TIME. The time itself is not included. The time is the creation time on GitHub (`created_at`), not the time of the last update. |
   | `--first N`, `--last N` | Only the N oldest or the N newest items of those that are left. You can use only one of them. They work after `--after` and `--before`. |
   | `--direction forward\|backward` | The order of the work. `forward` (the default) goes from the oldest item to the newest. `backward` goes from the newest to the oldest, so the recent items get their lists first. It does not choose which items the script keeps. |
@@ -845,6 +850,9 @@ The script gives recall@10 and MRR over both directions of each link, with the r
   ```sh
   # The lists of one repository, the newest items first
   uv run --extra embedding scripts/compute-related.py --repository astral-sh/uv --direction backward
+
+  # Two items, for example the pull requests whose related jobs failed
+  uv run --extra embedding scripts/compute-related.py --item pull_request:5918758250 --item pull_request:5918758449
 
   # The 100 newest items that were created in 2026, from the oldest of them to the newest
   uv run --extra embedding scripts/compute-related.py --after 2026-01-01 --last 100

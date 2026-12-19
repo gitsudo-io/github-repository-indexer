@@ -71,10 +71,12 @@ WITH pending AS (
         SELECT 'issue', issue_id, related_content_hash FROM issue_search
     ) h ON h.kind = i.kind AND h.id = i.id
     WHERE i.embedding IS NOT NULL
-      AND h.related_content_hash IS DISTINCT FROM encode(sha256(convert_to(
+      AND (%(force)s OR h.related_content_hash IS DISTINCT FROM encode(sha256(convert_to(
           CASE WHEN coalesce(i.body, '') = '' THEN i.title ELSE i.title || E'\\n\\n' || i.body END,
-          'UTF8')), 'hex')
+          'UTF8')), 'hex'))
       AND (%(repository)s::text IS NULL OR i.repository = %(repository)s)
+      AND (%(kinds)s::text[] IS NULL OR (i.kind, i.id) IN (
+          SELECT * FROM unnest(%(kinds)s::text[], %(ids)s::bigint[])))
       AND (%(after)s::timestamptz IS NULL OR c.created_at > %(after)s)
       AND (%(before)s::timestamptz IS NULL OR c.created_at < %(before)s)
 )
@@ -156,6 +158,9 @@ class RelatedItemsStorePostgresAdapter:
         limit = min(limit, selection.first or selection.last or limit)
         params = {
             "repository": selection.repository,
+            "force": selection.force,
+            "kinds": [str(kind) for kind, _ in selection.items] or None,
+            "ids": [item_id for _, item_id in selection.items] or None,
             "after": selection.after,
             "before": selection.before,
             "limit": limit,

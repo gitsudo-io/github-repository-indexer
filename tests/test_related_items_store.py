@@ -324,6 +324,24 @@ def pending_by_time(url: str) -> PostgresStoreHarness:
             10,
             [(PR, 4), (ISSUE, 1)],
         ),
+        # Only the listed items, in the order of their time. An item that is not listed waits.
+        (PendingSelection(items=((PR, 4), (PR, 1))), 10, [(PR, 1), (PR, 4)]),
+        (PendingSelection(items=((ISSUE, 1),)), 10, [(ISSUE, 1)]),
+        # The two kinds have separate ID spaces: (issue, 3) is not (pull_request, 3).
+        (PendingSelection(items=((ISSUE, 3),)), 10, []),
+        (PendingSelection(items=((PR, 99),)), 10, []),
+        (
+            PendingSelection(items=((PR, 1), (PR, 3), (PR, 4)), repository="gitsudo-io/indexer"),
+            10,
+            [(PR, 1), (PR, 4)],
+        ),
+        (
+            PendingSelection(items=((PR, 1), (PR, 2), (PR, 4)), last=2, direction="backward"),
+            10,
+            [(PR, 4), (PR, 2)],
+        ),
+        # With force, an item that has a current list is given too (here, none has one yet).
+        (PendingSelection(force=True), 10, [(PR, 1), (PR, 2), (PR, 3), (ISSUE, 1), (PR, 4)]),
         # The limit of the call still counts.
         (PendingSelection(last=3), 1, [(PR, 4)]),
         (PendingSelection(first=1), 5, [(PR, 1)]),
@@ -353,6 +371,18 @@ def test_pending_leaves_out_an_item_with_a_current_list_and_raises_for_an_unknow
             (PR, 1),
             (PR, 3),
         ]
+        # With force, it is given again, and the other limits still apply.
+        assert harness.call(lambda s: s.pending(10, PendingSelection(force=True, first=2))) == [
+            (PR, 1),
+            (PR, 2),
+        ]
+        assert harness.call(
+            lambda s: s.pending(10, PendingSelection(force=True, items=((PR, 2),)))
+        ) == [(PR, 2)]
+        # A listed item that has a current list is not given again.
+        assert harness.call(
+            lambda s: s.pending(10, PendingSelection(items=((PR, 1), (PR, 2))))
+        ) == [(PR, 1)]
         with pytest.raises(LookupError, match="gitsudo-io/nothing"):
             harness.call(lambda s: s.pending(10, PendingSelection(repository="gitsudo-io/nothing")))
 
@@ -362,6 +392,8 @@ def test_a_selection_must_make_sense() -> None:
         PendingSelection(first=1, last=1)
     with pytest.raises(ValueError, match="1 or more"):
         PendingSelection(last=0)
+    with pytest.raises(ValueError, match="more than once"):
+        PendingSelection(items=((PR, 1), (PR, 1)))
     with pytest.raises(ValueError, match="earlier"):
         PendingSelection(after=day(3), before=day(3))
     with pytest.raises(ValueError, match="forward or backward"):
