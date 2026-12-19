@@ -349,7 +349,7 @@ The lexical index is a column of `pull_requests`. The hash of the embedded text 
 
 The copies of the state and of the labels have two writers. The statements `SYNC_PULL_REQUEST_EMBEDDING` and `SYNC_ISSUE_EMBEDDING` (`pull_request_sql.py`, `issue_sql.py`) run in the job after the item and its label links are written, and in `scripts/rebuild-tables.py`. They read the values from the item tables, so an old event cannot undo a newer state, and they write a row only when a value is different. The indexer copies the values when it writes a new vector. Because a label is an ID, a rename of a label changes nothing here.
 
-Migration `0005-create-pull-request-search.sql` adds the column `tsv`, makes the table and the extension `vector`. Migration `0014-create-item-embeddings.sql` moves the embeddings to `item_embeddings`. The Postgres image is `pgvector/pgvector:pg17`.
+Migration `0005-create-pull-request-search.sql` adds the column `tsv`, makes the table and the extension `vector`. Migration `0014-create-item-embeddings.sql` moves the embeddings to `item_embeddings`. The Postgres image is `pgvector/pgvector:1.0.0-pg19`.
 
 ```mermaid
 flowchart LR

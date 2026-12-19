@@ -479,12 +479,12 @@ gh api -X POST "repos/$REPO/hooks/$HOOK_ID/deliveries/<delivery id>/attempts"
 
 ## 8. Services: Postgres
 
-`docker-compose.yml` starts the services that the application needs. Today it has one: Postgres 17, from the image `pgvector/pgvector:pg17` (it has the `vector` extension; after you change the image, run `podman compose up -d` again, and the data stays). The settings are for local development only (user, password and database are all `indexer`). The port is bound to `127.0.0.1`.
+`docker-compose.yml` starts the services that the application needs. Today it has one: Postgres 19, from the image `pgvector/pgvector:1.0.0-pg19` (it has the `vector` extension). After you change the image, run `podman compose up -d` again. The data stays only if the major version of Postgres is the same (see 8.1). The settings are for local development only (user, password and database are all `indexer`). The port is bound to `127.0.0.1`.
 
 Make sure that Podman runs (`podman machine start` on macOS, see 1.4). Then:
 
 ```sh
-podman compose up -d        # start Postgres; the data stays in the volume `postgres-data`
+podman compose up -d        # start Postgres; the data stays in the volume `postgres19-data`
 podman compose ps           # the status must be "healthy"
 podman compose logs postgres
 podman compose stop         # stop; the data stays
@@ -515,6 +515,29 @@ When Postgres is stopped, `/readyz` returns 503 and `"postgres": false`. The app
 If you do not use `docker-compose.yml`, your Postgres needs the `vector` extension (pgvector). At start-up, the application checks three things, and it stops with an error that says which one failed: the extension is **available** (Postgres has its files; stock Postgres does not), it is **installed** in the database (migration `0005` creates it, so run `uv run scripts/migrate-db.py` first), and it is **usable** (a query with the `vector` type and the cosine operator works). If Postgres is not reachable at start-up, the application only logs a warning and starts. The check is `require_vector_extension` in `src/indexer/app.py`, and its tests are in `tests/test_vector_extension.py`.
 
 The tests with the `postgres` marker in `tests/test_postgres.py` use this Postgres. They are skipped when it is not running. To use another database, set `INDEXER_TEST_DATABASE_URL`.
+
+### 8.1 Move the data to a new major version of Postgres
+
+A new major version cannot start on the files of an old one. Move the data with a dump and a restore. These steps move a database from Postgres 17 (volume `postgres-data`) to Postgres 19 (volume `postgres19-data`).
+
+1. Stop the application. Make sure that no script writes to the database.
+2. With the old `docker-compose.yml` still running, make a dump outside the repository:
+
+   ```sh
+   podman compose exec -T postgres pg_dump -U indexer -Fc indexer > ../indexer.dump
+   ```
+
+3. Run `podman compose down` (the old volume stays). Get the new `docker-compose.yml`, and run `podman compose up -d`. It makes an empty database in the new volume. The old volume does not change.
+4. Restore the dump before you run a migration or start the application:
+
+   ```sh
+   podman compose exec -T -e PGOPTIONS="-c maintenance_work_mem=1GB" postgres pg_restore -U indexer -d indexer --exit-on-error < ../indexer.dump
+   podman compose exec -T postgres psql -U indexer -d indexer -c ANALYZE
+   ```
+
+To go back, use the old `docker-compose.yml` and run `podman compose up -d`. The old volume does not have the data that was written after the dump. When you do not need it, remove it with `podman volume rm github-repository-indexer_postgres-data`. `podman compose down -v` does not remove it, because the compose file does not name it.
+
+GitHub does not send a failed delivery again by itself. After the application starts, send the deliveries of the down time again (section 7.3).
 
 ## 9. Database migrations
 
