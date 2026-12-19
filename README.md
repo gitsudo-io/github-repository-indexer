@@ -23,7 +23,7 @@ podman compose up -d             # Postgres with pgvector
 export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer
 export INDEXER_GITHUB_WEBHOOK_SECRET=<a secret that you choose>
 uv run scripts/migrate-db.py
-uv run uvicorn indexer.app:app --reload --port 8080
+uv run uvicorn indexer.app:app --reload --reload-dir src --port 8080
 curl http://127.0.0.1:8080/readyz
 ```
 

@@ -258,8 +258,10 @@ The application reads its settings from environment variables with the `INDEXER_
 For development, with automatic reload when a file changes:
 
 ```sh
-uv run uvicorn indexer.app:app --reload --port 8080
+uv run uvicorn indexer.app:app --reload --reload-dir src --port 8080
 ```
+
+The `--reload-dir src` option limits the watch to `src/`. Changes in `.github`, `docs`, `eval`, `scripts` and `tests` do not restart the service.
 
 This command does not read `INDEXER_HOST` or `INDEXER_PORT`, so give the port on the command line. The default port is 8080. The tunnel forwards to this port.
 
