@@ -2,7 +2,8 @@
 # The file also works with Docker. See docs/development.md, section 8.
 services:
   postgres:
-    image: docker.io/pgvector/pgvector:pg17
+    image: docker.io/pgvector/pgvector:1.0.0-pg19
+    shm_size: 1g # For the parallel build of the HNSW index.
     environment:
       POSTGRES_USER: indexer
       POSTGRES_PASSWORD: indexer # For local development only.
@@ -10,7 +11,7 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres19-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U indexer -d indexer"]
       interval: 5s
@@ -18,4 +19,4 @@ services:
       retries: 10
 
 volumes:
-  postgres-data:
+  postgres19-data:
