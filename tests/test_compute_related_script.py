@@ -128,6 +128,56 @@ def test_repository_keeps_the_items_of_one_repository_and_the_rest_wait() -> Non
     assert setup.run() == (2, 0)
 
 
+def test_item_keeps_only_the_listed_items_and_the_rest_wait() -> None:
+    setup = Setup()
+    items = ((ItemKind.PULL_REQUEST, 3), (ItemKind.PULL_REQUEST, 1))
+
+    assert setup.run(selection=PendingSelection(items=items)) == (2, 0)
+    assert setup.computed() == [1, 3]
+    assert setup.run() == (1, 0)
+    assert setup.computed()[-1] == 2
+
+
+def test_an_item_with_a_current_list_is_not_computed_again() -> None:
+    setup = Setup()
+    setup.run()
+    selection = PendingSelection(items=((ItemKind.PULL_REQUEST, 2),))
+
+    assert setup.run(selection=selection) == (0, 0)
+
+
+def test_force_computes_again_the_lists_that_are_current_and_replaces_them() -> None:
+    setup = Setup()
+    setup.run()
+    before = dict(setup.store.lists)
+
+    assert setup.run() == (0, 0)
+    assert setup.run(selection=PendingSelection(force=True)) == (3, 0)
+    assert len(setup.computed()) == 6
+    assert all(setup.store.lists[key][1] > before[key][1] for key in before)
+
+
+def test_force_works_with_the_other_limits() -> None:
+    setup = Setup()
+    setup.run()
+    item = ((ItemKind.PULL_REQUEST, 2),)
+
+    assert setup.run(selection=PendingSelection(force=True, items=item)) == (1, 0)
+    assert setup.computed()[-1] == 2
+    assert setup.run(selection=PendingSelection(force=True, repository="a/two")) == (1, 0)
+    assert setup.computed()[-1] == 3
+
+
+def test_force_does_not_delete_a_list_first_so_a_failed_item_keeps_its_list() -> None:
+    setup = Setup()
+    setup.run()
+    old = setup.store.lists[ItemKind.PULL_REQUEST, 2]
+    setup.store.indexed = {(ItemKind.PULL_REQUEST, 1), (ItemKind.PULL_REQUEST, 3)}
+
+    assert setup.run(selection=PendingSelection(force=True)) == (2, 1)
+    assert setup.store.lists[ItemKind.PULL_REQUEST, 2] == old
+
+
 def test_after_and_before_do_not_include_their_times() -> None:
     setup = Setup()
 
@@ -194,6 +244,13 @@ def test_a_text_that_is_not_a_time_is_refused(text: str) -> None:
         ["--direction", "sideways"],
         ["--rebuild", "--repository", "a/one"],
         ["--rebuild", "--first", "5"],
+        ["--rebuild", "--item", "pull_request:1"],
+        ["--rebuild", "--force"],
+        ["--item", "pull_request"],
+        ["--item", "pull_request:one"],
+        ["--item", "commit:1"],
+        ["--item", ":1"],
+        ["--item", "pull_request:1", "--item", "pull_request:1"],
     ],
 )
 def test_wrong_arguments_stop_the_script_with_code_2(
@@ -205,6 +262,11 @@ def test_wrong_arguments_stop_the_script_with_code_2(
         script.main(arguments)
 
     assert stop.value.code == 2
+
+
+def test_an_item_is_a_kind_and_an_id() -> None:
+    assert script.parse_item("pull_request:5918758250") == (ItemKind.PULL_REQUEST, 5918758250)
+    assert script.parse_item("issue:7") == (ItemKind.ISSUE, 7)
 
 
 def test_rebuild_may_use_a_direction() -> None:

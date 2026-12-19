@@ -645,12 +645,14 @@ class InMemoryRelatedItemsStore:
         keys = [
             key
             for key, current in sorted(self.current.items())
-            if key not in self.lists or self.lists[key][0] != current
+            if selection.force or key not in self.lists or self.lists[key][0] != current
         ]
         if selection.repository is not None:
             keys = [
                 k for k in keys if k in self.created and self.created[k][0] == selection.repository
             ]
+        if selection.items:
+            keys = [k for k in keys if k in selection.items]
         if selection.after is not None:
             keys = [k for k in keys if k in self.created and self.created[k][1] > selection.after]
         if selection.before is not None:
