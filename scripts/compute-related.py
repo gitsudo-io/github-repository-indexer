@@ -56,10 +56,10 @@ from datetime import UTC, datetime
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
+from indexer.adapters.outbound.models import make_reranker
 from indexer.adapters.outbound.related_items_store_postgres_adapter import (
     RelatedItemsStorePostgresAdapter,
 )
-from indexer.adapters.outbound.reranker_qwen3_adapter import RerankerQwen3Adapter
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.search import ItemKind
 from indexer.ports.related_items_store import PendingSelection, RelatedItemsStore
@@ -118,7 +118,7 @@ async def run(
         return await compute_all(
             SearchBackendPostgresAdapter(pool),
             RelatedItemsStorePostgresAdapter(pool),
-            RerankerQwen3Adapter(),
+            make_reranker(),
             rebuild=rebuild,
             selection=selection,
         )

@@ -20,6 +20,7 @@ indexer = "indexer.__main__:main"
 [project.optional-dependencies]
 embedding = [
     "sentence-transformers>=5.0",
+    "mlx-lm>=0.31; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [build-system]

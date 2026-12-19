@@ -34,8 +34,8 @@ import psycopg
 import yaml
 from psycopg_pool import AsyncConnectionPool
 
-from indexer.adapters.outbound.embedder_qwen3_adapter import EmbedderQwen3Adapter
-from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK, RerankerQwen3Adapter
+from indexer.adapters.outbound.models import make_embedder, make_reranker
+from indexer.adapters.outbound.reranker_qwen3_adapter import SEARCH_TASK
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.evaluation import (
     InvalidQuerySetError,
@@ -48,7 +48,7 @@ from indexer.services.evaluate_search import EvaluateSearch, Variant
 from indexer.services.reranking_search_backend import RerankingSearchBackend
 
 # One reranker for all the variants: its model loads once, on the first use.
-RERANKER = RerankerQwen3Adapter(task=SEARCH_TASK)
+RERANKER = make_reranker(task=SEARCH_TASK)
 
 MODES = (
     ("lexical", SearchMode.LEXICAL),
@@ -101,7 +101,7 @@ async def evaluate(
     async with pool:
         await pool.open()
         variants = [VARIANTS[name](pool, filters=SearchFilters(kind=kind)) for name in names]
-        reports = await EvaluateSearch(EmbedderQwen3Adapter()).run(variants, queries, k=k)
+        reports = await EvaluateSearch(make_embedder()).run(variants, queries, k=k)
         async with pool.connection() as connection:
             cursor = await connection.execute(INDEX_SIZES)
             sizes = await cursor.fetchall()

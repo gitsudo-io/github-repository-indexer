@@ -25,7 +25,7 @@ import psycopg
 import yaml
 from psycopg_pool import AsyncConnectionPool
 
-from indexer.adapters.outbound.reranker_qwen3_adapter import RerankerQwen3Adapter
+from indexer.adapters.outbound.models import make_reranker
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.evaluation import InvalidQuerySetError
 from indexer.domain.golden_links import GoldenLink, parse_golden_links
@@ -37,7 +37,7 @@ async def evaluate(url: str, links: list[GoldenLink], rerank: list[bool]) -> str
     pool: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
     async with pool:
         await pool.open()
-        reranker = RerankerQwen3Adapter()
+        reranker = make_reranker()
         finder = FindRelatedItems(SearchBackendPostgresAdapter(pool), reranker)
         reports = {on: await evaluate_related(finder, links, rerank=on) for on in rerank}
     return report_text(reports)

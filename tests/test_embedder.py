@@ -5,6 +5,8 @@
 
 import asyncio
 import math
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import pytest
 from fakes import HashEmbedder
@@ -30,10 +32,18 @@ def make_qwen3_embedder() -> Embedder:
     return EmbedderQwen3Adapter(device="cpu")
 
 
+def make_mlx_embedder() -> Embedder:
+    pytest.importorskip("mlx_lm")
+    from indexer.adapters.outbound.embedder_mlx_adapter import EmbedderMlxAdapter
+
+    return EmbedderMlxAdapter()
+
+
 @pytest.fixture(
     params=[
         pytest.param(make_hash_embedder, id="hash"),
         pytest.param(make_qwen3_embedder, id="qwen3", marks=pytest.mark.slow),
+        pytest.param(make_mlx_embedder, id="mlx", marks=pytest.mark.slow),
     ]
 )
 def embedder(request: pytest.FixtureRequest) -> Embedder:
@@ -83,3 +93,20 @@ def test_a_query_is_closer_to_a_matching_document(embedder: Embedder) -> None:
     )
     [query] = asyncio.run(embedder.embed_queries(["login bug"]))
     assert dot(query, documents[0]) > dot(query, documents[1])
+
+
+@pytest.mark.slow
+def test_the_mlx_embedder_works_from_more_than_one_thread() -> None:
+    embedder = make_mlx_embedder()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        batches = [TEXTS[:2]] * 3
+        results = list(pool.map(partial(run, embedder, "embed_documents"), batches))
+    assert results[0][0] == pytest.approx(results[2][0], abs=1e-4)
+
+
+@pytest.mark.slow
+def test_the_mlx_vectors_match_the_pytorch_vectors() -> None:
+    texts = [*TEXTS[:2], "login bug " * 2000]
+    torch_vectors = run(make_qwen3_embedder(), "embed_documents", texts)
+    mlx_vectors = run(make_mlx_embedder(), "embed_documents", texts)
+    assert all(dot(a, b) > 0.999 for a, b in zip(torch_vectors, mlx_vectors, strict=True))
