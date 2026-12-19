@@ -10,8 +10,8 @@ So you can run the script again at any time: when nothing changed, it does nothi
 `pull_request_search` is a projection of `pull_requests`: you can delete it and make it again at
 any time. A rebuild of `pull_requests` (scripts/rebuild-tables.py) keeps its rows, because the
 embeddings are slow to make. With `--rebuild`, the script deletes all the rows of
-`pull_request_search` first, and embeds every pull request again (for example, after you change
-the model).
+`pull_request_search` and the pull request rows of `item_embeddings` first, and embeds every pull
+request again (for example, after you change the model).
 
 The model is Qwen3-Embedding-0.6B (1024 dimensions). The first run loads it, and can download it.
 The script reads the database URL from INDEXER_DATABASE_URL.
@@ -49,6 +49,7 @@ async def index(url: str, batch_size: int, *, rebuild: bool = False) -> int:
         if rebuild:
             async with pool.connection() as connection:
                 await connection.execute("DELETE FROM pull_request_search")
+                await connection.execute("DELETE FROM item_embeddings WHERE kind = 'pull_request'")
         indexer = PullRequestIndexer(PullRequestSearchIndexPostgresAdapter(pool), embedder)
         return await indexer.run(batch_size)
 

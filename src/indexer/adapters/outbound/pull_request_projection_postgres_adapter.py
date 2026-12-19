@@ -11,6 +11,7 @@ from indexer.adapters.outbound.link_sql import (
 from indexer.adapters.outbound.pull_request_sql import (
     DELETE_PULL_REQUEST_LABELS,
     INSERT_PULL_REQUEST_LABEL,
+    SYNC_PULL_REQUEST_EMBEDDING,
     UPSERT_PULL_REQUEST,
     pull_request_label_params,
     pull_request_params,
@@ -58,6 +59,7 @@ class PullRequestProjectionPostgresAdapter:
                 await connection.execute(
                     INSERT_PULL_REQUEST_LABEL, pull_request_label_params(snapshot, label)
                 )
+            await connection.execute(SYNC_PULL_REQUEST_EMBEDDING, (snapshot.pull_request_id,))
             await connection.execute(DELETE_BODY_LINKS, body_link_key(snapshot))
             for params in body_link_params(snapshot):
                 await connection.execute(INSERT_BODY_LINK, params)

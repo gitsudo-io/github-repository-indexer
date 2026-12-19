@@ -28,8 +28,9 @@ Short records of the design decisions that are hard to change, or that a new rea
 | [0010](0010-reranking-is-opt-in-for-search.md) | Reranking is an option of the search, and it is off by default | Accepted |
 | [0011](0011-related-pull-requests-are-computed-in-a-job.md) | Related pull requests are computed in a job, when the title or the body changes | Superseded by 0014 |
 | [0012](0012-issues-have-their-own-tables-and-share-the-infrastructure.md) | Issues have their own tables and services, and share the infrastructure | Accepted |
-| [0013](0013-one-search-for-issues-and-pull-requests.md) | One search for issues and pull requests, over a view | Accepted |
+| [0013](0013-one-search-for-issues-and-pull-requests.md) | One search for issues and pull requests, over a view | Accepted (the dense part is replaced by 0018) |
 | [0014](0014-related-lists-cover-both-kinds-and-are-refreshed.md) | Related lists cover both kinds, and a change refreshes its neighbours | Accepted |
 | [0015](0015-recorded-links-come-first-in-find-related.md) | Recorded links come first in find-related | Accepted |
 | [0016](0016-claim-jobs-only-for-a-free-worker.md) | The dispatcher claims jobs only for a free worker | Accepted |
 | [0017](0017-related-items-come-from-the-embedding-only.md) | The candidates of related items come from the embedding only | Accepted |
+| [0018](0018-dense-search-uses-one-hnsw-index.md) | The dense search uses one HNSW index, over a table of the embeddings | Accepted |

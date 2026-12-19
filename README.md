@@ -1,18 +1,39 @@
 # GitHub repository indexer
 
-A prototype service that receives GitHub webhooks and indexes issues and pull requests for lexical and semantic search, behind its own API.
+A prototype service that indexes the issues and pull requests of GitHub repositories, and finds them again by words or by meaning. It receives GitHub webhooks and keeps its own copy of the data, behind its own API.
 
-It is at an early stage: today it is a FastAPI skeleton with health endpoints.
+## What it can do
 
-## Quick start
+- **Receive and keep GitHub webhooks.** It checks the signature and saves each delivery. The saved events are the source of truth: the tables can be built again from them.
+- **Index issues and pull requests.** A background job projects each event into tables, and embeds the title and the body (Qwen3-Embedding-0.6B) for search by meaning.
+- **Backfill a repository.** `scripts/backfill.py` reads the old issues, pull requests and links of a repository from GitHub, and queues them for indexing.
+- **Search.** `GET` and `POST /search` give lexical, dense (meaning) or hybrid search over issues and pull requests, with filters for the repository, the kind, the state and the labels. A reranker can improve the order.
+- **Find related items.** `GET /find-related/{owner}/{repository}/{number}` gives the issues and pull requests that are like one item. Links that GitHub records, such as "closes #12", come first.
+- **Measure itself.** Scripts measure the quality and the speed of the search against golden data: queries, links and duplicates (`eval/`).
+
+It does not yet find possible duplicates. The golden data for this is in `eval/duplicates/`.
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/), and Podman or Docker for Postgres.
 
 ```sh
-uv sync
-uv run uvicorn indexer.app:app --reload --port 8080
-curl http://127.0.0.1:8080/healthz
+uv sync --extra embedding        # the extra has the embedding model
+podman compose up -d             # Postgres with pgvector
+export INDEXER_DATABASE_URL=postgresql://indexer:indexer@127.0.0.1:5432/indexer
+export INDEXER_GITHUB_WEBHOOK_SECRET=<a secret that you choose>
+uv run scripts/migrate-db.py
+uv run uvicorn indexer.app:app --reload --reload-dir src --port 8080
+curl http://127.0.0.1:8080/readyz
 ```
 
-See [docs/development.md](docs/development.md) for the tools, setup and commands.
+The interactive API documentation is at <http://127.0.0.1:8080/docs>.
+
+## Learn more
+
+- [docs/development.md](docs/development.md): the tools, the settings, the webhook setup, the scripts and how to run the checks.
+- [docs/architecture.md](docs/architecture.md): how the code is built.
+- [docs/adrs/README.md](docs/adrs/README.md): why it is built this way.
 
 ## License
 

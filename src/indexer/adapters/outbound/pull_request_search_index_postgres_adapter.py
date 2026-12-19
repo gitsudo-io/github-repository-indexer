@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from psycopg_pool import AsyncConnectionPool
 
+from indexer.adapters.outbound.pull_request_sql import PULL_REQUEST_LABEL_IDS
 from indexer.domain.pull_request_search import IndexablePullRequest
 
 SEARCH_TEXT = (
@@ -23,12 +24,24 @@ SELECT_STALE = f"SELECT p.id, p.title, p.body {STALE_FROM} ORDER BY p.id LIMIT %
 SELECT_STALE_FOR = f"SELECT p.id, p.title, p.body {STALE_FROM} AND p.id = ANY(%s) ORDER BY p.id"
 
 UPSERT_SEARCH = """
-INSERT INTO pull_request_search (pull_request_id, content_hash, embedding)
-VALUES (%s, %s, %s::vector)
+INSERT INTO pull_request_search (pull_request_id, content_hash)
+VALUES (%s, %s)
 ON CONFLICT (pull_request_id) DO UPDATE SET
     content_hash = EXCLUDED.content_hash,
-    embedding = EXCLUDED.embedding,
     indexed_at = now()
+"""
+
+# The embedding goes to `item_embeddings` in the same transaction (migration 0014).
+UPSERT_EMBEDDING = f"""
+INSERT INTO item_embeddings (kind, id, repository_id, state, label_ids, embedding)
+SELECT 'pull_request', p.id, p.repository_id, p.state, {PULL_REQUEST_LABEL_IDS}, %s::vector
+FROM pull_requests p
+WHERE p.id = %s
+ON CONFLICT (kind, id) DO UPDATE SET
+    repository_id = EXCLUDED.repository_id,
+    state = EXCLUDED.state,
+    label_ids = EXCLUDED.label_ids,
+    embedding = EXCLUDED.embedding
 """
 
 
@@ -62,11 +75,7 @@ class PullRequestSearchIndexPostgresAdapter:
             raise ValueError("There must be one vector for each item.")
         async with self._pool.connection() as connection, connection.transaction():
             for item, vector in zip(items, vectors, strict=True):
+                await connection.execute(UPSERT_SEARCH, (item.pull_request_id, item.content_hash))
                 await connection.execute(
-                    UPSERT_SEARCH,
-                    (
-                        item.pull_request_id,
-                        item.content_hash,
-                        vector_literal(vector),
-                    ),
+                    UPSERT_EMBEDDING, (vector_literal(vector), item.pull_request_id)
                 )
