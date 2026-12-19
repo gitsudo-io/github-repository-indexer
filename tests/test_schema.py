@@ -487,7 +487,6 @@ def test_issue_search_has_the_expected_columns(conn: psycopg.Connection) -> None
     assert columns(conn, "issue_search") == {
         "issue_id": ("bigint", "NO"),
         "content_hash": ("text", "NO"),
-        "embedding": ("USER-DEFINED", "YES"),
         "indexed_at": ("timestamp with time zone", "NO"),
         "related_content_hash": ("text", "YES"),
         "related_computed_at": ("timestamp with time zone", "YES"),

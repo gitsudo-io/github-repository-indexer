@@ -5,7 +5,7 @@ import csv
 import logging
 import os
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -170,6 +170,17 @@ class GitHubClientHttpxAdapter:
             except KeyError, TypeError:
                 errors = answer.get("errors") if isinstance(answer, dict) else None
                 raise GitHubError(f"GitHub GraphQL gave no data: {errors}") from None
+
+    async def graphql(self, query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
+        """Send a GraphQL query and give its `data`. It is for the scripts, not in the port."""
+        body = {"query": query, "variables": dict(variables)}
+        response = await self._send(
+            partial(self._client.post, "/graphql", json=body, headers=self._headers)
+        )
+        answer = response.json()
+        if answer.get("errors") or not answer.get("data"):
+            raise GitHubError(f"GitHub GraphQL gave no data: {answer.get('errors')}")
+        return answer["data"]
 
     async def list_related_issues(
         self, owner: str, repository: str, number: int

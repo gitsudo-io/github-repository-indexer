@@ -217,6 +217,8 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
+| `scripts/export-links.py`, `eval/links/` | Writes the golden dataset of the links that GitHub records for a public repository. See section 10.10 |
+| `scripts/export-duplicates.py`, `eval/duplicates/` | Writes the golden dataset of the duplicates of a public repository: the items that GitHub or the text marks as a duplicate of another one. It is for the evaluation of a later "find possible duplicates" feature. See section 10.11 |
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/benchmark.py`, `scripts/make-benchmark-queries.py` | Measures requests per second and latency of `/search`, and makes its queries. See section 10.8 |
 | `scripts/backfill.py` | Reads the old pull requests and issues of a repository from GitHub and queues them. See section 10.5 |
@@ -647,21 +649,21 @@ The tests are in `tests/test_local_redelivery.py`. They write the files with the
 
 ### 10.3 Index the pull requests for search
 
-`pull_requests` has a `tsvector` column that the database fills. `pull_request_search` is a projection of `pull_requests`: it has the embedding of each pull request. The script `scripts/index-pull-requests.py` fills it. It needs the extra `embedding` (torch and sentence-transformers) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
+`pull_requests` has a `tsvector` column that the database fills. `pull_request_search` is a projection of `pull_requests`: it has the hash of the text that was embedded. The embedding itself is in `item_embeddings`, one table for both kinds, with the HNSW index (ADR 0018). The script `scripts/index-pull-requests.py` fills both tables in one transaction. It needs the extra `embedding` (torch and sentence-transformers) and the model `Qwen/Qwen3-Embedding-0.6B` (the first run downloads it):
 
 ```sh
 uv sync --extra embedding
 uv run --extra embedding scripts/index-pull-requests.py                # new and changed pull requests
-uv run --extra embedding scripts/index-pull-requests.py --rebuild      # delete all the rows, then embed all
+uv run --extra embedding scripts/index-pull-requests.py --rebuild      # delete all the rows (also in item_embeddings), then embed all
 ```
 
-The script embeds a pull request only when it has no row, or when the hash of its title and body is not the same as the saved hash. A change of state or labels needs no new embedding. So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
+The script embeds a pull request only when it has no row, or when the hash of its title and body is not the same as the saved hash. A change of state or labels needs no new embedding: the job copies the new state and labels to `item_embeddings` (and so does `scripts/rebuild-tables.py`). So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
 
 ```sql
-SELECT pull_request_id, vector_dims(embedding) FROM pull_request_search;
+SELECT kind, id, vector_dims(embedding) FROM item_embeddings;
 ```
 
-The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the embeddings, and `scripts/index-issues.py [--rebuild]` fills it, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
+The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the hash, the embeddings are in `item_embeddings`, and `scripts/index-issues.py [--rebuild]` fills them, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
 
 ### 10.4 The jobs inside the service
 
@@ -714,7 +716,7 @@ curl -s -X POST http://127.0.0.1:8080/search -H 'content-type: application/json'
 - Filters: `repository` (`owner/name`), `state` (`open` or `closed`), and `label` (`labels` in the JSON body). A result must have all the labels. `limit` is 1 to 50 (the default is 10).
 - Each result has `kind`, `id`, `number`, `title`, `url`, `state`, `repository`, `score`, `rerank_score` and `snippet`.
 - `rerank` (`false` by default, see ADR 0010): with `rerank=true`, the search takes the best 10 results (or `limit`, if it is more), and a reranker (section 10.9) puts them in a better order. The results are then in the order of `rerank_score` (0 to 1). `score` stays the score of the search. Without `rerank`, `rerank_score` is `null`, and the search is as fast as before. The reranker reads the title and the first 800 characters of the body. The first reranked search loads the model (about 5 seconds), and the next ones take about 1 to 2 seconds. A search with `rerank=true` needs `uv sync --extra embedding`, also in `lexical` mode. Try it: `curl -s 'http://127.0.0.1:8080/search?query=deploy+to+production&rerank=true'`.
-- The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. An item that has no embedding yet is found only by its words. The search reads the view `items_index` (migration `0010`). The dense part compares the query with each item that the filters keep, and does not use the HNSW indexes. An `id` is unique only for its `kind`.
+- The lexical part uses `websearch_to_tsquery` and `ts_rank_cd` with the `english` configuration. This is not BM25. An item that has no embedding yet is found only by its words. The search reads the view `items_index` (migration `0010`). The dense part reads `item_embeddings` through its HNSW index (migration `0014`, ADR 0018). It sets `hnsw.ef_search` and `hnsw.iterative_scan` for each search, so the results are approximate: about 99% of the exact top results. The filters (repository, kind, state, labels) are conditions on the columns of `item_embeddings`, which has a copy of the state and the label IDs of each item. A filter that few items pass is served by the btree or the GIN index, and its answer is exact. An `id` is unique only for its `kind`.
 - The tests are in `tests/test_search_backend.py` (one contract, run on the fake and on Postgres) and `tests/test_search_api.py`.
 
 To try `/search` from the command line, use `scripts/search-pull-requests.py`. It sends `POST /search` to a running service and prints the results:
@@ -782,7 +784,7 @@ uv run --extra embedding scripts/find-related.py yaml-schema/yaml-schema#29 --li
 uv run scripts/find-related.py owner/name#7 --no-rerank   # search order only, no model
 ```
 
-- `SearchBackend.similar(kind, id)` gives the candidates. It compares the stored embedding of the source (no embedder) with those of the other items, and the score is the cosine similarity. It does not use the words (ADR 0017). A source with no embedding is found by words: the 15 words that it has most often. `word_stats` leaves out a word that only one item has, and a word that is in more than 20% of the items of the repository, if at least 15 words stay. Run `scripts/refresh-word-stats.py` to keep the counts current. It never gives the source itself. `SearchBackend.get(repository, number)` finds the source: a number is an issue or a pull request.
+- `SearchBackend.similar(kind, id)` gives the candidates. It compares the stored embedding of the source (no embedder) with those of the other items, through the HNSW index (ADR 0018), and the score is the cosine similarity. It does not use the words (ADR 0017). A source with no embedding is found by words: the 15 words that it has most often. `word_stats` leaves out a word that only one item has, and a word that is in more than 20% of the items of the repository, if at least 15 words stay. Run `scripts/refresh-word-stats.py` to keep the counts current. It never gives the source itself. `SearchBackend.get(repository, number)` finds the source: a number is an issue or a pull request.
 - The service reranks the best `--candidates` (50 by default in the script) with the reranker. The reranker reads the title and the first 800 characters of the body of the source and of each candidate. The script prints the order of the search, and then the order of the reranker.
 - By default only the repository of the source is searched, and both kinds. `--any-repository` searches all the indexed repositories. `--kind` and `--state` limit the candidates.
 - The time is about 0.1 second for the search. The reranker takes 10 to 20 seconds for 50 candidates on a laptop, and the first run also loads the model. Use fewer candidates (for example `--candidates 20`) when the speed matters.
@@ -827,3 +829,18 @@ The script gives recall@10 and MRR over both directions of each link, with the r
 - One new item can cause about 10 to 20 refresh jobs, of about 4 seconds each.
 - The tables: `related_items`, and `related_content_hash` and `related_computed_at` in `pull_request_search` and `issue_search`. The titles and the states are read from `items_index` each time. To see what is stored: `SELECT source_kind, count(DISTINCT source_id) FROM related_items GROUP BY 1;` The table `pull_request_related_items` of migration `0007` is not used any more.
 - `uv run --extra embedding scripts/compute-related.py` computes the lists that are missing or old. With `--rebuild` it deletes all the lists and computes them again. It takes about 4 seconds for each item.
+
+### 10.11 The golden dataset of duplicates
+
+`eval/duplicates/*.yaml` has the pairs of a public repository where one item is a duplicate of another. The file is the ground truth for the evaluation of a later "find possible duplicates" feature. Nothing in the service uses it yet. The script `scripts/export-duplicates.py OWNER/REPO` writes it. It needs `INDEXER_GITHUB_TOKEN`, and it does not print it. It refuses a private repository.
+
+```sh
+uv run scripts/export-duplicates.py astral-sh/uv
+```
+
+Each line of the file is `{source, target, origin, certainty}`. `source` is the duplicate. `target` is the item that it repeats: a number, or `owner/name#number` for another repository.
+
+- `origin` is `github` (the item is closed as a duplicate, and GitHub says which item it repeats), `body` (the text of the item says it) or `comment` (the text of a comment says it).
+- `certainty` is `confirmed` for a clear statement ("duplicate of #12", or "this is the same as #12" in an issue), and `possible` when the text is not sure ("possibly a duplicate of"). Read the `possible` pairs before you use them as truth.
+- The script searches GitHub for items with the mark, the label `duplicate`, or the words "duplicate" or "dupe" in the body or a comment. An item that these searches do not find is not in the file. GitHub search gives only 1,000 results for each query, so a big repository can have pairs that are missing.
+- The code that reads the file is in `src/indexer/domain/golden_duplicates.py`. The tests are in `tests/test_golden_duplicates.py`.

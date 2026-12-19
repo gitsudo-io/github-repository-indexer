@@ -1,10 +1,34 @@
 # Architecture
 
-This page describes the code as it is now. The plan for later stages is in the build plan. The service has one job today: it receives GitHub webhooks, checks them, and saves them.
+This page describes the code as it is now. The plan for later stages is in the build plan. The service receives GitHub webhooks and saves them. Jobs project the pull requests and issues into tables and embed them. The service answers searches and "find related" requests. For the reasons behind the design, see the [ADRs](adrs/README.md).
 
 The code follows the hexagonal architecture (ports and adapters). The core does not know about FastAPI, files or databases. It talks to the outside through ports, which are `typing.Protocol` classes. An adapter is a class that implements a port.
 
 ## Overview
+
+The whole service in one picture. The sections below describe each part.
+
+```mermaid
+flowchart LR
+    GitHub -->|webhook| listener["webhooks.py"]
+    listener --> events[("webhook_events")]
+    listener --> jobs[("jobs")]
+    jobs --> workers["Dispatcher and workers<br/>(Pykka)"]
+    workers --> tables[("pull_requests, issues,<br/>labels, item_links")]
+    workers --> embeddings[("item_embeddings<br/>(HNSW index)")]
+    workers --> related[("related_items")]
+    client["API client"] --> search["/search"]
+    client --> findrelated["/find-related"]
+    search --> embeddings
+    search --> tables
+    findrelated --> related
+    findrelated --> embeddings
+    backfill["scripts/backfill.py"] -->|REST and GraphQL| githubapi["GitHub API"]
+    backfill --> events
+    backfill --> jobs
+```
+
+The listener saves the event and a job, and answers at once. The workers do the slow work. `/search` and `/find-related` only read. The next picture shows the path of a delivery in the listener and the store.
 
 ```mermaid
 flowchart LR
@@ -41,9 +65,9 @@ Dependencies point inwards. The domain imports nothing from the other parts. A p
 2. If `INDEXER_GITHUB_WEBHOOK_SECRET` is not set or is empty, answer **503**. This cannot happen in normal use: the service does not start without the secret (see "Composition root").
 3. Check `X-Hub-Signature-256`. It must be the HMAC-SHA256 of the raw body, with the secret as the key. The check uses a constant-time compare. If the signature is missing or wrong, answer **401**. The service saves nothing for such a request.
 4. Build a `Delivery` from the headers and the body. If an ID header is missing or not safe, answer **400**.
-5. Call `DeliveryStore.save`.
+5. Save the delivery. For a `pull_request`, `issues` or `issue_relates_to` event, call `DeliveryStoreWithJobs.save_with_job`: it saves the event and one job in one transaction (see "Jobs"). For any other event, call `DeliveryStore.save`.
 6. Parse the body as JSON. If it is not a JSON object, answer **400**. The delivery is already saved at this point.
-7. Write one line to the log: the event, the action, the delivery ID, the repository and where the delivery is saved. The log has no payload.
+7. Write one line to the log: the event, the action, the delivery ID, the repository and where the delivery is saved. The log has no payload. If the delivery has a job, wake the job runner.
 8. Answer **202**. A `ping` event gets `{"status": "pong"}`.
 
 ```mermaid
@@ -148,9 +172,10 @@ The application also has start-up checks. A `lifespan` hook calls `require_webho
 | `tests/test_delivery_store_postgres.py` | The Postgres adapter: rows, idempotence, bodies that are not JSON, the default store, and the optional files |
 | `tests/test_delivery_store_with_copies.py` | `DeliveryStoreWithCopiesAdapter`: the order, the locations, a failing copy and a failing primary store |
 | `tests/test_domain.py` | The domain types |
-| `tests/test_delivery_projector.py` | `DeliveryProjector`, with the fake of the port and no database |
+| `tests/test_process_pull_request_events.py`, `tests/test_process_issue_events.py` | The job handlers, with the fakes of the ports and no database |
 | `tests/test_pull_request_projection.py` | The contract of the `PullRequestProjection` port (the fake and the Postgres adapter), the rows that the adapter writes, and every order of the events |
-| `tests/test_live_projection.py` | The live projector through the endpoint: rows, stale events, a failing projection, and the same table as the rebuild |
+| `tests/test_webhook_jobs.py`, `tests/test_job_queue.py`, `tests/test_job_runner.py` | The event and the job in one transaction, the claims, and the actors |
+| `tests/test_search_backend.py`, `tests/test_find_related_items.py` | The contract of the search and of the related lists, on the fake and on Postgres |
 | `tests/fakes.py` | `InMemoryDeliveryStore` and `InMemoryPullRequestProjection`, fakes of the ports for tests |
 
 To add an adapter for a port, add it to the fixture in `tests/test_delivery_store.py`. It then runs the same contract tests.
@@ -222,7 +247,7 @@ Migrations `0002-create-repository-owners-and-repositories.sql`, `0003-create-la
 
 The events in `webhook_events` are the source of truth. A table of the data model is a projection: it can be deleted and made again from the events at any time. This is event sourcing. The first projection is `pull_requests`, with the repositories and the owners that it needs. Two pieces of code write it, and they use the same SQL (`pull_request_sql.py`):
 
-- the **live projector**, which updates the tables when a delivery arrives, and
+- the **job**, which updates the tables when a delivery arrives, and
 - the **rebuild script**, which empties a table and replays all the events.
 
 ```mermaid
@@ -236,33 +261,31 @@ flowchart LR
 
 Each of the three upserts changes its row only if the `updated_at` of the event is not older than the `updated_at` of the row. A pull request, a repository and an owner each have this time. A repository is shared by many pull requests, so the time of the pull request is not enough: an old event of one pull request must not undo a newer rename of the repository that another pull request caused. Because every write is "newest time wins", the result does not depend on the order of the events, and two events at the same time need no lock. If two events have the same `updated_at` (the time has a resolution of one second), the one that arrived last wins.
 
-### The live projector
+### The projection in the job
+
+A worker projects the events (ADR 0007). The webhook request does not.
 
 ```mermaid
 sequenceDiagram
     participant G as GitHub
     participant W as webhooks.py
-    participant S as DeliveryStore
-    participant P as DeliveryProjector
-    participant A as PullRequestProjection (port)
+    participant Q as jobs table
+    participant D as Dispatcher
+    participant K as Worker
+    participant A as Projection (port)
     G->>W: POST /webhooks/github
     W->>W: check the signature
-    W->>S: save(delivery)
-    W->>P: project(delivery)
-    alt event is pull_request and is valid
-        P->>A: apply(snapshot)
-        A-->>P: applied or stale
-    else other event, or a payload that cannot be read
-        P-->>W: ignored or invalid
-    end
+    W->>Q: save the event and the job (one transaction)
     W-->>G: 202
+    D->>Q: claim a batch (a worker is free)
+    D->>K: the batch
+    K->>A: apply the newest event of each key
+    K->>K: embed the new or changed texts
 ```
 
-- The listener saves the delivery first. Then it calls `DeliveryProjector.project` (`services/delivery_projector.py`). The projector only handles `pull_request` events. It reads the payload with `parse_pull_request_event`, and it calls the port `PullRequestProjection` (`ports/pull_request_projection.py`). The adapter `PullRequestProjectionPostgresAdapter` writes the owner, the repository, the labels, the pull request and its label links in one transaction.
-- `project` returns an `Outcome`: `applied`, `stale` (the table has a newer version of the pull request), `ignored` (an event that no projection uses) or `invalid` (a `pull_request` event that we cannot read). The listener logs it.
-- **A failing projection never fails the webhook.** The delivery is saved already, and a new try by GitHub would not help. If the projection raises an error, the listener logs it, with the advice to run `scripts/rebuild-tables.py`, and still answers 202.
-- `create_app` makes the default projector in the `lifespan` hook, when there is a database pool. A test can give its own `projector`, or none.
-- The tests of the port run against `InMemoryPullRequestProjection` and the Postgres adapter. One test applies the events in every order, and another compares the live table with the rebuilt table.
+- The handlers are `ProcessPullRequestEvents` and `ProcessIssueEvents` (`services/`). For each pull request or issue (the key of the jobs), a handler reads the newest event only: each event has the whole item, and the older ones change nothing. It reads the payload with `parse_pull_request_event` (or the issue parser) and calls a projection port (`PullRequestProjection`, `IssueProjection`). The adapter writes the owner, the repository, the labels, the item and its label links in one transaction.
+- A job whose event is missing or cannot be read is done: a new try would not help, and the delivery stays in the store. A job that fails with an error (for example, the database is down) runs again after 30 seconds, up to three times. After that its status is `failed`.
+- The tests of the ports run against the in-memory fakes and the Postgres adapters. One test applies the events in every order.
 
 ### The rebuild script
 
@@ -283,22 +306,50 @@ The foreign keys wait until the commit, so a table that other tables point to ca
 
 ### Limits
 
-- A projection can only be as complete as the events. If the service was not running when GitHub sent an event, the event is missing, and the table is wrong until the delivery is sent again.
-- The `status` column of `webhook_events` does not show if a projection worked. It stays `received`. The log shows the outcome.
-- The projection runs inside the request, before the answer. It is one short transaction. If it becomes slow, move it to a worker (stage 3).
+- A projection can only be as complete as the events. If the service was not running when GitHub sent an event, the event is missing, and the table is wrong until the delivery is sent again (GitHub can send it again for 3 days; `scripts/backfill.py` reads the rest).
+- The `status` column of `webhook_events` does not show if a job worked. The table `jobs` has the status.
+
+## Jobs
+
+The queue is the table `jobs` in Postgres (ADR 0007). A job has a `kind` (what to do), a `key` (the ID of the item), the `delivery_id` of its event or a `payload`, a status (`pending`, `running`, `done` or `failed`), a count of attempts, a time to run after, and a lease time.
+
+| Kind | Made by | What the job does |
+| :-- | :-- | :-- |
+| `pull_request` | A `pull_request` event | Projects the pull request, then embeds it if the title or the body is new or changed |
+| `issue` | An `issues` event | The same, for an issue |
+| `links` | An `issue_relates_to` event, or the backfill | Records the links between issues and pull requests |
+| `related`, `issue_related` | A job above, after an embedding | Computes the related list of the item (ADR 0014) |
+
+```mermaid
+flowchart LR
+    queue[("jobs")] -->|"claim after the debounce time,<br/>only for a free worker"| dispatcher["Dispatcher (Pykka actor)"]
+    dispatcher --> w1["Worker 1"]
+    dispatcher --> w2["Worker N"]
+    w1 --> handler["Handler of the kind"]
+    w2 --> handler
+    handler -->|"done, or failed and retry"| queue
+```
+
+- `JobQueue` is the port, with the Postgres adapter `JobQueuePostgresAdapter`. A claim runs under an advisory lock. The database orders the jobs by key, and a worker takes up to `INDEXER_JOB_MAX_KEYS` keys, so the texts of one batch go to the embedder in one call (ADR 0008).
+- `JobRunner` is the port for the actors. The Pykka adapter has one dispatcher and `INDEXER_JOB_WORKERS` workers (ADR 0009). The dispatcher claims jobs only when a worker is free (ADR 0016). It waits `INDEXER_JOB_DEBOUNCE_MS` after a webhook, so that events that arrive together become one batch.
+- With `INDEXER_JOB_RELATED=false`, no job computes or refreshes the related lists. Use it for a large backfill.
 
 ## The search index
 
-The lexical index is a column of `pull_requests`. The embeddings are in `pull_request_search`, a projection of `pull_requests`, as `pull_requests` is a projection of the events. So the chain is: events, then `pull_requests`, then `pull_request_search`. We can delete the table and make it again from `pull_requests` at any time. The issues have the same two parts (`issues.tsv` and `issue_search`). The view `items_index` shows both kinds as one set, and `/search` reads it (ADR 0013). An item is (`kind`, `id`).
+The lexical index is a column of `pull_requests`. The hash of the embedded text is in `pull_request_search`, a projection of `pull_requests`, as `pull_requests` is a projection of the events. The embeddings are in `item_embeddings`, one table for both kinds (ADR 0018). So the chain is: events, then `pull_requests`, then `pull_request_search` and `item_embeddings`. We can delete the tables and make them again from `pull_requests` at any time. The issues have the same parts (`issues.tsv` and `issue_search`). The view `items_index` shows both kinds as one set, with the embedding from `item_embeddings`, and the lexical part of `/search` reads it (ADR 0013). An item is (`kind`, `id`).
 
 | Where | Column | Notes |
 | :-- | :-- | :-- |
 | `pull_requests` | `tsv` | A `tsvector` that the database makes from `title` (weight A) and `body` (weight B), with the `english` configuration. A GIN index serves it. A word in the title ranks higher than the same word in the body. It is cheap, so it is a column of the row, and no text is copied |
 | `pull_request_search` | `pull_request_id` | The primary key. It references `pull_requests`, with no `ON DELETE` rule |
 | `pull_request_search` | `content_hash` | The SHA-256 of the text that was embedded: the title, a blank line, and the body. If the hash of the current text is not the same, the row is out of date |
-| `pull_request_search` | `embedding` | `vector(1024)`, from Qwen3-Embedding-0.6B. NULL until it is embedded. An HNSW index with `vector_cosine_ops` serves the search by cosine distance (`<=>`) |
+| `item_embeddings` | `kind`, `id`, `repository_id` | The key is (`kind`, `id`). It has no foreign key, because `id` points to one of two tables. A btree index on (`repository_id`, `kind`) serves the filters of the repository and the kind |
+| `item_embeddings` | `state`, `label_ids` | A copy of the state of the item, and the sorted IDs of its labels (`bigint[]`, with a GIN index). With them, a filtered search reads one table. The projection of the item and the indexer keep them current (see below). The table has `fillfactor = 80`, so that a change of state is an update in the same page |
+| `item_embeddings` | `embedding` | `vector(1024)`, from Qwen3-Embedding-0.6B. An HNSW index with `vector_cosine_ops` (`m = 16`, `ef_construction = 100`) serves the search by cosine distance (`<=>`). The indexer writes it in the same transaction as the search row. An item that is not embedded has no row |
 
-Migration `0005-create-pull-request-search.sql` adds the column `tsv`, makes the table and the extension `vector`. The Postgres image is `pgvector/pgvector:pg17`.
+The copies of the state and of the labels have two writers. The statements `SYNC_PULL_REQUEST_EMBEDDING` and `SYNC_ISSUE_EMBEDDING` (`pull_request_sql.py`, `issue_sql.py`) run in the job after the item and its label links are written, and in `scripts/rebuild-tables.py`. They read the values from the item tables, so an old event cannot undo a newer state, and they write a row only when a value is different. The indexer copies the values when it writes a new vector. Because a label is an ID, a rename of a label changes nothing here.
+
+Migration `0005-create-pull-request-search.sql` adds the column `tsv`, makes the table and the extension `vector`. Migration `0014-create-item-embeddings.sql` moves the embeddings to `item_embeddings`. The Postgres image is `pgvector/pgvector:pg17`.
 
 ```mermaid
 flowchart LR
@@ -306,7 +357,8 @@ flowchart LR
     stale --> indexer["PullRequestIndexer"]
     indexer --> embedder["Embedder.embed_documents"]
     embedder --> save["PullRequestSearchIndex.save"]
-    save --> search[("pull_request_search")]
+    save --> search[("pull_request_search<br/>(the hash)")]
+    save --> emb[("item_embeddings<br/>(the vector)")]
 ```
 
 | Part | Kind | Where |
@@ -324,7 +376,7 @@ flowchart LR
 | `scripts/backfill.py` | Composition root (a script; pull requests and issues) | `scripts/backfill.py` |
 | `ItemKind`, `SearchMode`, `SearchFilters`, `SearchHit` | Domain | `src/indexer/domain/search.py` |
 | `SearchBackend` | Port (outbound) | `src/indexer/ports/search_backend.py` |
-| `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
+| `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL; the dense part uses the HNSW index) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
 | `Reranker` | Port (outbound; scores a query and documents) | `src/indexer/ports/reranker.py` |
 | `RerankingSearchBackend` | A `SearchBackend` that reranks the results of another one | `src/indexer/services/reranking_search_backend.py` |
 | `RerankerQwen3Adapter` | Adapter (outbound; Qwen3-Reranker, yes/no probability) | `src/indexer/adapters/outbound/reranker_qwen3_adapter.py` |
@@ -334,12 +386,47 @@ flowchart LR
 | `EvaluateSearch`, `Variant` | Use case (runs the labelled queries on each variant) | `src/indexer/services/evaluate_search.py` |
 | `scripts/evaluate-search.py` | Composition root (a script) | `scripts/evaluate-search.py` |
 
-Related lists: `FindRelatedItems` and `ComputeRelatedItems` (`src/indexer/services/`), the port `RelatedItemsStore` and its Postgres adapter, the jobs `related` and `issue_related`, and the route `/find-related` (ADR 0014). Recorded links (`item_links`, the port `ItemLinks`) come first in its answer (ADR 0015).
+### The dense search
+
+`/search` in `dense` or `hybrid` mode, and `/find-related`, order the items by cosine distance (ADR 0018). The query works in these steps:
+
+1. In one transaction, it sets `hnsw.ef_search` (the bigger of 100 and twice the number of results, up to 1,000), `hnsw.iterative_scan` (`relaxed_order`) and `plan_cache_mode` (`force_custom_plan`, so that the planner uses the index).
+2. If the request has a repository, the adapter turns its name into an ID first. The planner then knows the size of the repository.
+3. It reads `item_embeddings` with all the filters as conditions on the columns of the table: `repository_id`, `kind`, `state`, and `label_ids && ids` for each label name. The adapter turns the names of the labels into IDs first, in the same way as the name of the repository. The planner chooses the HNSW index when most items pass the filter. When few pass, it chooses the btree index or the GIN index and sorts those rows, so the answer is exact. A `MATERIALIZED` CTE holds the result.
+4. It sorts the results again, because `relaxed_order` is not exactly in order. For a hybrid search, it fuses them with the lexical results (reciprocal rank fusion). Then it reads the hits from `items_index`, with one lookup by primary key for each hit (`CROSS JOIN LATERAL ... OFFSET 0`: a plain join makes the planner scan both item tables in full).
+
+The results are approximate: about 99% of the exact top results. Without HNSW, the same search read every vector and took more than 60 ms for 24,000 items. Now it takes about 15 ms.
+
+### Related items
+
+`/find-related/{owner}/{repository}/{number}` returns the issues and pull requests that are like the given item (ADR 0014). `FindRelatedItems` and `ComputeRelatedItems` (`src/indexer/services/`), the port `RelatedItemsStore` and its Postgres adapter, and the jobs `related` and `issue_related` make it.
+
+- `SearchBackend.similar` gives the candidates from the embedding only (ADR 0017). The reranker (`RerankerQwen3Adapter`) puts the best 20 in order, and the best 10 are the list.
+- The default list is computed in a job, and stored in `related_items` with the hash of the text of the source. The route reads it, and computes a list in the request only for a different request or a missing list. A change refreshes the lists of its neighbours.
+- Recorded links (`item_links`, the port `ItemLinks`) come first in the answer (ADR 0015). They come from a closing keyword in a pull request, from the links that GitHub records, and from the events `issue_relates_to`.
+- `word_stats` counts how common each word is. It serves the search by words for a source that has no embedding yet.
+
+## Backfill
+
+`scripts/backfill.py` reads the old pull requests and issues of a repository from GitHub (`GitHubClient`, with the httpx adapter) and saves each as an event, as if GitHub had sent it (`backfill_delivery`). It adds a job for each, so the workers do the rest. `BackfillPullRequests`, `BackfillIssues` and the links backfill are the use cases. The script follows the rate limit of GitHub and works in batches (`--limit`). The `ETag` of each page keeps a second run cheap.
+
+## Evaluation
+
+The service has golden data, to measure the quality and the speed of the search without a guess:
+
+| Data | Made by | Measured by |
+| :-- | :-- | :-- |
+| `eval/queries/*.yaml`: queries with the items that are the right answer | By hand | `scripts/evaluate-search.py` (recall@k, MRR, p50 and p95) |
+| `eval/links/*.yaml`: the links that GitHub records | `scripts/export-links.py` | `scripts/evaluate-related.py` (recall@10 and MRR of the related list) |
+| `eval/duplicates/*.yaml`: an item and the item that it repeats | `scripts/export-duplicates.py` | Nothing yet. It is for the later "find possible duplicates" feature |
+
+`scripts/benchmark.py` measures the requests each second and the latency of `/search`.
 
 A rebuild of `pull_requests` keeps the search rows, because embedding is slow. The rebuild writes the same pull requests again, and the checks of the foreign key wait until the end of its transaction. Run `scripts/index-pull-requests.py` after it, to index the pull requests whose title or body changed. Use `--rebuild` to make the whole table again.
 
 ## What is not here yet
 
-- The service layer has one use case, `DeliveryProjector`. The listener still calls the `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
+- The listener still calls the `DeliveryStore` port directly. A `ReceiveDelivery` use case is planned.
 - No check that the domain does not import a framework (the plan names import-linter).
-- The `status` of `webhook_events` never changes from `received`. The job queue and the worker come in stage 3.
+- No search for possible duplicates. The golden data exists (`eval/duplicates/`), the feature does not.
+- A very selective filter that the planner cannot serve with the btree or the GIN index can still make the HNSW scan stop early (`hnsw.max_scan_tuples`, 20,000), and give fewer results than the limit (ADR 0018).

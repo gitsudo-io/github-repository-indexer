@@ -3,6 +3,8 @@
 from collections.abc import Sequence
 from typing import Any, LiteralString
 
+from psycopg import sql
+from psycopg.abc import Query
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -11,6 +13,12 @@ from indexer.domain.search import ItemKind, SearchFilters, SearchHit, SearchMode
 
 RRF_K = 60
 """The constant of reciprocal rank fusion: a result at rank `r` adds `1 / (RRF_K + r)`."""
+
+EF_SEARCH = 100
+"""The least `hnsw.ef_search`. A search that wants `k` results uses `2 * k` if that is more."""
+
+EF_SEARCH_MAX = 1000
+"""The most that pgvector accepts for `hnsw.ef_search`."""
 
 MIN_CANDIDATES = 50
 """Each part of a hybrid search takes at least this many results before the fusion."""
@@ -53,17 +61,40 @@ lexical AS (
 )
 """
 
-# The distance is computed for each candidate: the order of a view cannot use the HNSW indexes.
-DENSE = """
+# The dense part reads `item_embeddings`, which has one HNSW index for all the items (ADR 0018).
+# An order by distance over the view `items_index` cannot use an index, so the part does not use
+# `candidates`. The table has the columns of every filter: the repository, the kind, the state
+# and the IDs of the labels. `_run` turns the name of the repository and the names of the labels
+# into IDs first. With a value in the query, the planner knows how many rows pass the filter:
+# it uses the HNSW index for a filter that most items pass, and the btree index or the GIN index
+# (then it sorts the few rows, and the result is exact) for a filter that few items pass.
+# `hnsw.iterative_scan` makes the HNSW scan go on until enough rows pass. The results of an HNSW
+# scan are approximate and not exactly in order (`relaxed_order`), so the outer query sorts them
+# again, from a `MATERIALIZED` CTE.
+#
+# An item must have all the labels. A label name can belong to labels of more than one
+# repository, so the test for one name is `label_ids && ids`, with all the IDs of the name. There
+# is one test for each name, and `LABELS_TOKEN` marks where `_run` puts them.
+LABELS_TOKEN: LiteralString = "/*LABELS*/"
+
+DENSE_FILTERS = """
+      AND (%(repository_id)s::bigint IS NULL OR e.repository_id = %(repository_id)s)
+      AND (%(kind)s::text IS NULL OR e.kind = %(kind)s)
+      AND (%(state)s::text IS NULL OR e.state = %(state)s)
+      /*LABELS*/
+"""
+
+DENSE = f"""
+approx AS MATERIALIZED (
+    SELECT e.kind, e.id, (1 - (e.embedding <=> %(vector)s::vector))::float8 AS score
+    FROM item_embeddings e
+    WHERE true {DENSE_FILTERS}
+    ORDER BY e.embedding <=> %(vector)s::vector
+    LIMIT %(k)s
+),
 dense AS (
     SELECT kind, id, score, row_number() OVER (ORDER BY score DESC, kind, id) AS rank
-    FROM (
-        SELECT c.kind, c.id, (1 - (c.embedding <=> %(vector)s::vector))::float8 AS score
-        FROM candidates c
-        WHERE c.embedding IS NOT NULL
-        ORDER BY c.embedding <=> %(vector)s::vector, c.kind, c.id
-        LIMIT %(k)s
-    ) t
+    FROM approx
 )
 """
 
@@ -79,6 +110,10 @@ fused AS (
 )
 """
 
+# The parts have applied the filters already, so the hits are read from `items_index` by key. With
+# a plain join, the planner reads the whole view and joins it to the hits: a full scan of both
+# item tables, which takes longer for each new item (ADR 0018). `LATERAL` with `OFFSET 0` keeps the
+# planner from flattening the subquery, so it makes one lookup by primary key for each hit.
 # `ts_headline` shows the words of the query in the body. With no match, it shows the start.
 SELECT_HITS = """
 SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
@@ -86,7 +121,11 @@ SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
        ts_headline('english', coalesce(nullif(c.body, ''), c.title), q.query,
                    'MinWords=15, MaxWords=35, StartSel="", StopSel=""') AS snippet
 FROM ranked
-JOIN candidates c ON c.kind = ranked.kind AND c.id = ranked.id
+CROSS JOIN LATERAL (
+    SELECT i.kind, i.id, i.number, i.title, i.state, i.repository, i.body
+    FROM items_index i WHERE i.kind = ranked.kind AND i.id = ranked.id
+    OFFSET 0
+) c
 CROSS JOIN q
 ORDER BY ranked.score DESC, c.kind, c.id
 LIMIT %(limit)s
@@ -100,7 +139,11 @@ SELECT c.kind, c.id, c.number, c.title, c.state, c.repository, ranked.score,
        coalesce(c.body, '') AS body,
        left(coalesce(nullif(c.body, ''), c.title), 200) AS snippet
 FROM ranked
-JOIN candidates c ON c.kind = ranked.kind AND c.id = ranked.id
+CROSS JOIN LATERAL (
+    SELECT i.kind, i.id, i.number, i.title, i.state, i.repository, i.body
+    FROM items_index i WHERE i.kind = ranked.kind AND i.id = ranked.id
+    OFFSET 0
+) c
 ORDER BY ranked.score DESC, c.kind, c.id
 LIMIT %(limit)s
 """
@@ -169,13 +212,16 @@ lexical AS (
 """
 
 SIMILAR_DENSE = f"""
-dense AS (
-    SELECT c.kind, c.id, (1 - (c.embedding <=> src.embedding))::float8 AS score
-    FROM candidates c
-    CROSS JOIN src
-    WHERE c.embedding IS NOT NULL AND src.embedding IS NOT NULL AND {NOT_SOURCE}
-    ORDER BY c.embedding <=> src.embedding, c.kind, c.id
+approx AS MATERIALIZED (
+    SELECT e.kind, e.id, (1 - (e.embedding <=> (SELECT embedding FROM src)))::float8 AS score
+    FROM item_embeddings e
+    WHERE (SELECT embedding FROM src) IS NOT NULL
+      AND NOT (e.kind = %(source_kind)s AND e.id = %(source)s) {DENSE_FILTERS}
+    ORDER BY e.embedding <=> (SELECT embedding FROM src)
     LIMIT %(limit)s
+),
+dense AS (
+    SELECT kind, id, score FROM approx ORDER BY score DESC, kind, id
 )
 """
 
@@ -184,6 +230,15 @@ SIMILAR_SQL: LiteralString = (
     f"{CANDIDATES}{SOURCE}, {SIMILAR_DENSE}, {SIMILAR_LEXICAL}, "
     f"ranked AS (SELECT * FROM dense UNION ALL SELECT * FROM lexical){SIMILAR_SELECT_HITS}"
 )
+
+LABEL_IDS_SQL = """
+SELECT name, array_agg(id ORDER BY id) FROM labels WHERE name = ANY(%s) GROUP BY name
+"""
+
+REPOSITORY_ID_SQL = """
+SELECT r.id FROM repositories r JOIN repository_owners o ON o.id = r.owner_id
+WHERE o.name || '/' || r.name = %s
+"""
 
 GET_FROM = """
 SELECT i.kind, i.id, i.number, i.title, i.state, i.repository,
@@ -210,8 +265,8 @@ class SearchBackendPostgresAdapter:
     `similar` uses the dense part, and the score is the cosine similarity. For a source with no
     embedding it uses the word part, and the score is that of `ts_rank_cd`.
 
-    The filters run first, and the ranking runs on what is left. The dense part compares all the
-    candidates (it does not use the HNSW indexes), which is exact and fast at this size.
+    The lexical part runs on the candidates that the filters leave. The dense part reads the table
+    `item_embeddings` with its HNSW index, so it is approximate (ADR 0018).
     """
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
@@ -239,8 +294,53 @@ class SearchBackendPostgresAdapter:
             "k": max(limit, MIN_CANDIDATES),
             "rrf_k": RRF_K,
         }
-        async with self._pool.connection() as connection:
-            cursor = await connection.cursor(row_factory=dict_row).execute(SQL[mode], params)
+        return await self._run(SQL[mode], params, params["k"])
+
+    async def _run(
+        self, statement: LiteralString, params: dict[str, Any], wanted: int
+    ) -> list[SearchHit]:
+        """Run a search with the settings of the HNSW scan, in one transaction.
+
+        `ef_search` must be more than the number of results that the scan gives: at 40 and 50
+        results, the recall of the benchmark was 0.78. A custom plan for each request keeps the
+        index in use: a generic plan for `%(repository)s IS NULL OR ...` cannot choose it.
+        """
+        ef_search = min(max(EF_SEARCH, 2 * wanted), EF_SEARCH_MAX)
+        async with self._pool.connection() as connection, connection.transaction():
+            repository_id = None
+            if params["repository"] is not None:
+                cursor = await connection.execute(REPOSITORY_ID_SQL, (params["repository"],))
+                row = await cursor.fetchone()
+                if row is None:
+                    return []  # no such repository, so no item
+                repository_id = row[0]
+            params = {**params, "repository_id": repository_id}
+            query: Query = statement
+            if LABELS_TOKEN in statement:  # a dense part: it tests the label IDs of the table
+                names = tuple(dict.fromkeys(params["labels"]))
+                label_ids: dict[str, list[int]] = {}
+                if names:
+                    cursor = await connection.execute(LABEL_IDS_SQL, (list(names),))
+                    label_ids = {name: ids for name, ids in await cursor.fetchall()}
+                    if len(label_ids) < len(names):
+                        return []  # a label that does not exist: no item has it
+                tests = [
+                    sql.SQL(" AND e.label_ids && ")
+                    + sql.Placeholder(f"label_ids_{n}")
+                    + sql.SQL("::bigint[]")
+                    for n in range(len(names))
+                ]
+                for n, name in enumerate(names):
+                    params[f"label_ids_{n}"] = label_ids[name]
+                head, _, tail = statement.partition(LABELS_TOKEN)
+                query = sql.SQL(head) + sql.Composed(tests) + sql.SQL(tail)
+            await connection.execute(
+                "SELECT set_config('hnsw.ef_search', %s, true),"
+                " set_config('hnsw.iterative_scan', 'relaxed_order', true),"
+                " set_config('plan_cache_mode', 'force_custom_plan', true)",
+                (str(ef_search),),
+            )
+            cursor = await connection.cursor(row_factory=dict_row).execute(query, params)
             rows = await cursor.fetchall()
         return [to_hit(row) for row in rows]
 
@@ -274,7 +374,4 @@ class SearchBackendPostgresAdapter:
             "words": WORDS,
             "max_share": MAX_SHARE,
         }
-        async with self._pool.connection() as connection:
-            cursor = await connection.cursor(row_factory=dict_row).execute(SIMILAR_SQL, params)
-            rows = await cursor.fetchall()
-        return [to_hit(row) for row in rows]
+        return await self._run(SIMILAR_SQL, params, limit)

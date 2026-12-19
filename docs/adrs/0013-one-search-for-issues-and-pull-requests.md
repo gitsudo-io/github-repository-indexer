@@ -1,6 +1,6 @@
 # 0013. One search for issues and pull requests, over a view
 
-- Status: Accepted
+- Status: Accepted. The decision "the dense part compares all the candidates" is replaced by [0018](0018-dense-search-uses-one-hnsw-index.md).
 - Date: 2026-12-16
 
 ## Context

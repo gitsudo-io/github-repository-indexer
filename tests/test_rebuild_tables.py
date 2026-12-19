@@ -742,3 +742,35 @@ def test_a_failing_issue_rebuild_keeps_the_issues_and_says_which_table_to_rebuil
 
     assert [row[0] for row in issues(conn)] == [1]
     assert "Rebuild repositories first" in capsys.readouterr().err
+
+
+INSERT_EMBEDDING = (
+    "INSERT INTO item_embeddings (kind, id, repository_id, state, label_ids, embedding)"
+    " VALUES (%s, 1, 10, 'open', '{}', array_fill(0::real, ARRAY[1024])::vector)"
+)
+
+
+def test_the_pull_request_rebuild_fixes_the_state_and_labels_in_item_embeddings(
+    conn: psycopg.Connection,
+) -> None:
+    add_event(conn, "d1", pr_payload(pr_id=1, state="closed", labels=["bug", "docs"]))
+    run_pull_requests()
+    conn.execute(INSERT_EMBEDDING, ("pull_request",))  # an old copy: open, with no label
+
+    assert run("--table", "pull_requests") == 0
+
+    row = conn.execute("SELECT state, cardinality(label_ids) FROM item_embeddings").fetchone()
+    assert row == ("closed", 2)
+
+
+def test_the_issue_rebuild_fixes_the_state_and_labels_in_item_embeddings(
+    conn: psycopg.Connection,
+) -> None:
+    add_issue_event(conn, "d1", issue_id=1, state="closed", labels=["bug"])
+    run_issues()
+    conn.execute(INSERT_EMBEDDING, ("issue",))  # an old copy: open, with no label
+
+    assert run("--table", "issues") == 0
+
+    row = conn.execute("SELECT state, cardinality(label_ids) FROM item_embeddings").fetchone()
+    assert row == ("closed", 1)
