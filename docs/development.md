@@ -212,7 +212,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/rebuild-tables.py` | Empties a table that is a projection of the events and fills it again from them. See section 10.1 |
 | `scripts/index-pull-requests.py` | Embeds the pull requests and fills `pull_request_search`. See section 10.3 |
 | `scripts/index-issues.py` | Embeds the issues and fills `issue_search`. See section 10.3 |
-| `scripts/compute-related.py` | Computes the related lists that are missing or old. See section 10.10 |
+| `scripts/compute-related.py` | Computes the related lists that are missing or old, for all the items or for some of them (`--repository`, `--after`, `--before`, `--first`, `--last`, `--direction`). See section 10.10 |
 | `scripts/refresh-word-stats.py` | Counts how common each word is in each repository, into `word_stats` (`ndoc`, `nentry`) and `word_stats_repositories` (the number of items). Run it by hand: `uv run scripts/refresh-word-stats.py [OWNER/REPO]` |
 | `src/indexer/search.py` | `GET` and `POST /search`. See section 10.6 |
 | `src/indexer/ports/reranker.py` | The `Reranker` port. The adapter is `RerankerQwen3Adapter`. See section 10.9 |
@@ -831,6 +831,24 @@ The script gives recall@10 and MRR over both directions of each link, with the r
 - One new item can cause about 10 to 20 refresh jobs, of about 4 seconds each.
 - The tables: `related_items`, and `related_content_hash` and `related_computed_at` in `pull_request_search` and `issue_search`. The titles and the states are read from `items_index` each time. To see what is stored: `SELECT source_kind, count(DISTINCT source_id) FROM related_items GROUP BY 1;` The table `pull_request_related_items` of migration `0007` is not used any more.
 - `uv run --extra embedding scripts/compute-related.py` computes the lists that are missing or old. With `--rebuild` it deletes all the lists and computes them again. It takes about 4 seconds for each item.
+- A large repository can have many items without a list (for example after a backfill with `INDEXER_JOB_RELATED=false`). These options limit the work to some of them. You can combine them, but you cannot use them with `--rebuild`, because it deletes all the lists. The script prints `[n/total]` for each list, so you can stop it and start it again later: it makes only the lists that are still missing.
+
+  | Option | What it does |
+  | --- | --- |
+  | `--repository OWNER/NAME` | Only the items of this repository. The script stops with exit code 2 if the repository is not known. |
+  | `--after TIME`, `--before TIME` | Only the items that were created after or before TIME. The time itself is not included. The time is the creation time on GitHub (`created_at`), not the time of the last update. |
+  | `--first N`, `--last N` | Only the N oldest or the N newest items of those that are left. You can use only one of them. They work after `--after` and `--before`. |
+  | `--direction forward\|backward` | The order of the work. `forward` (the default) goes from the oldest item to the newest. `backward` goes from the newest to the oldest, so the recent items get their lists first. It does not choose which items the script keeps. |
+
+  TIME is a whole number of seconds since the epoch (a text of digits only is always read this way), or an ISO 8601 text such as `2026-12-01`, `2026-12-01T08:30:00Z` or `2026-12-01T08:30:00+02:00`. With no time zone, the time is UTC. Examples:
+
+  ```sh
+  # The lists of one repository, the newest items first
+  uv run --extra embedding scripts/compute-related.py --repository astral-sh/uv --direction backward
+
+  # The 100 newest items that were created in 2026, from the oldest of them to the newest
+  uv run --extra embedding scripts/compute-related.py --after 2026-01-01 --last 100
+  ```
 
 ### 10.11 The golden dataset of duplicates
 

@@ -19,7 +19,7 @@ from indexer.domain.search import ItemKind, LinkType, SearchFilters, SearchHit, 
 from indexer.ports.job_handler import JobHandler
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
-from indexer.ports.related_items_store import StoredRelated
+from indexer.ports.related_items_store import PendingSelection, StoredRelated
 
 
 class InMemoryDeliveryStore:
@@ -618,6 +618,8 @@ class InMemoryRelatedItemsStore:
         self.lists: dict[tuple[ItemKind, int], tuple[str, datetime, list[SearchHit]]] = {}
         self.current: dict[tuple[ItemKind, int], str] = {}
         """The hash of the current text of each item, for `pending`."""
+        self.created: dict[tuple[ItemKind, int], tuple[str, datetime]] = {}
+        """The repository and the creation time of each item, for the selection of `pending`."""
 
     async def get(self, kind: ItemKind, item_id: int) -> StoredRelated | None:
         if (kind, item_id) not in self.lists:
@@ -632,12 +634,45 @@ class InMemoryRelatedItemsStore:
             raise LookupError(f"The {kind} {item_id} is not indexed")
         self.lists[kind, item_id] = (content_hash, datetime.now(UTC), list(hits))
 
-    async def pending(self, limit: int) -> list[tuple[ItemKind, int]]:
-        return [
+    async def pending(
+        self, limit: int, selection: PendingSelection | None = None
+    ) -> list[tuple[ItemKind, int]]:
+        selection = selection or PendingSelection()
+        if selection.repository is not None and selection.repository not in {
+            repository for repository, _ in self.created.values()
+        }:
+            raise LookupError(f"The repository {selection.repository} is not known")
+        keys = [
             key
             for key, current in sorted(self.current.items())
             if key not in self.lists or self.lists[key][0] != current
-        ][:limit]
+        ]
+        if selection.repository is not None:
+            keys = [
+                k for k in keys if k in self.created and self.created[k][0] == selection.repository
+            ]
+        if selection.after is not None:
+            keys = [k for k in keys if k in self.created and self.created[k][1] > selection.after]
+        if selection.before is not None:
+            keys = [k for k in keys if k in self.created and self.created[k][1] < selection.before]
+        keys.sort(
+            key=lambda k: (
+                (self.created[k][1], k)
+                if k in self.created
+                else (datetime.min.replace(tzinfo=UTC), k)
+            )
+        )
+        if selection.first is not None:
+            keys = keys[: min(limit, selection.first)]
+        elif selection.last is not None:
+            keys = keys[-min(limit, selection.last) :]
+        else:
+            keys = keys[:limit] if selection.direction == "forward" else keys[::-1][:limit]
+        return (
+            keys[::-1]
+            if selection.direction == "backward" and (selection.first or selection.last)
+            else keys
+        )
 
     async def clear(self) -> None:
         self.lists.clear()
