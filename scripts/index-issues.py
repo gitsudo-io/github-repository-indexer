@@ -16,7 +16,7 @@ example, after you change the model).
 
 With `--item issue:ID`, the script indexes only that issue. ID is the number that GitHub
 gives to the issue (not the number in the repository). You can use the option more than once.
-The issue must be new or changed, as for a run with no option: a issue that is current is
+The issue must be new or changed, as for a run with no option: an issue that is current is
 left alone. You cannot use `--item` with `--rebuild`.
 
 The model is Qwen3-Embedding-0.6B (1024 dimensions). The first run loads it, and can download it.
