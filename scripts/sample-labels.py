@@ -1,6 +1,6 @@
 """Draw a small sample from the eval file of a repository, for the folder `eval/labels`.
 
-Usage: uv run --extra eval scripts/sample-labels.py INPUT.parquet
+Usage: uv run scripts/sample-labels.py INPUT.parquet
            [--output eval/labels/NAME.sample.parquet]
            [--budget 1000000] [--min-per-label 3] [--max-item 6000]
 

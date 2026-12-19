@@ -21,9 +21,6 @@ indexer = "indexer.__main__:main"
 embedding = [
     "sentence-transformers>=5.0",
 ]
-eval = [
-    "pyarrow>=21",
-]
 
 [build-system]
 requires = ["uv_build>=0.11.32,<0.12.0"]
@@ -52,6 +49,7 @@ markers = ["slow: loads a real model; run with `-m slow`"]
 
 [dependency-groups]
 dev = [
+    "pyarrow>=21",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",

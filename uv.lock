@@ -185,12 +185,10 @@ dependencies = [
 embedding = [
     { name = "sentence-transformers" },
 ]
-eval = [
-    { name = "pyarrow" },
-]
 
 [package.dev-dependencies]
 dev = [
+    { name = "pyarrow" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pyyaml" },
@@ -203,16 +201,16 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.0" },
     { name = "httpx2", specifier = ">=2.18.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.10" },
-    { name = "pyarrow", marker = "extra == 'eval'", specifier = ">=21" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pykka", specifier = ">=4.5.0" },
     { name = "sentence-transformers", marker = "extra == 'embedding'", specifier = ">=5.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.56.0" },
 ]
-provides-extras = ["embedding", "eval"]
+provides-extras = ["embedding"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "pyarrow", specifier = ">=21" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },

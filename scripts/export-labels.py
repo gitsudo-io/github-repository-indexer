@@ -1,6 +1,6 @@
 """Write a training set and an eval set of labelled items, from the database.
 
-Usage: uv run --extra eval scripts/export-labels.py [--output eval/labels] [--eval-percent 20]
+Usage: uv run scripts/export-labels.py [--output eval/labels] [--eval-percent 20]
 
 For each repository, the script writes two Parquet files, `OWNER--REPO.train.parquet` and
 `OWNER--REPO.eval.parquet`. One row is one issue or pull request, with its `kind`, `number`,
