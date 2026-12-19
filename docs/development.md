@@ -219,6 +219,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/search-pull-requests.py` | Calls `/search` of a running service and prints the results. See section 10.6 |
 | `scripts/export-links.py`, `eval/links/` | Writes the golden dataset of the links that GitHub records for a public repository. See section 10.10 |
 | `scripts/export-duplicates.py`, `eval/duplicates/` | Writes the golden dataset of the duplicates of a public repository: the items that GitHub or the text marks as a duplicate of another one. It is for the evaluation of a later "find possible duplicates" feature. See section 10.11 |
+| `scripts/export-labels.py`, `scripts/sample-labels.py`, `eval/labels/` | Write the labelled items as a train set and an eval set, and draw a small sample of the eval set. They are for a later label classifier. See section 10.12 |
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/benchmark.py`, `scripts/make-benchmark-queries.py` | Measures requests per second and latency of `/search`, and makes its queries. See section 10.8 |
 | `scripts/backfill.py` | Reads the old pull requests and issues of a repository from GitHub and queues them. See section 10.5 |
@@ -872,3 +873,29 @@ The file is Parquet. The repository is in the metadata of the file (`repository`
 - `certainty` is `confirmed` for a clear statement ("duplicate of #12", or "this is the same as #12" in an issue), and `possible` when the text is not sure ("possibly a duplicate of"). Read the `possible` pairs before you use them as truth.
 - The script searches GitHub for items with the mark, the label `duplicate`, or the words "duplicate" or "dupe" in the body or a comment. An item that these searches do not find is not in the file. GitHub search gives only 1,000 results for each query, so a big repository can have pairs that are missing.
 - `read_parquet` in the script reads the file back. The code that checks the rows is in `src/indexer/domain/golden_duplicates.py`. The tests are in `tests/test_golden_duplicates.py`.
+
+### 10.12 The labelled items
+
+The labelled items are the data for a later label classifier (a service or a GitHub Action that suggests labels). Nothing in the service uses them yet. One script writes the full data from the database, and one draws a small sample for the repository.
+
+```sh
+uv run scripts/export-labels.py
+uv run scripts/sample-labels.py tmp/labels/astral-sh--uv.eval.parquet
+```
+
+`scripts/export-labels.py` reads `INDEXER_DATABASE_URL`. For each repository, it writes `OWNER--REPO.train.parquet` and `OWNER--REPO.eval.parquet` in `tmp/labels/`. This folder is in `.gitignore`, because the files are big (about 9 MB in total for the repositories that we have now). Use `--output` for another folder, and `--eval-percent` for another share of eval items (the default is 20).
+
+- One row is one issue or pull request, with the columns `kind`, `number`, `html_url`, `title`, `body`, `state` and `labels` (a list of names).
+- The repository is not a column. It is in the metadata of the file (`repository`), and the key `split` has `train` or `eval`. `datu` does not show the metadata yet: read it with `pyarrow` (`pq.read_schema(path).metadata`).
+- The labels include the ones that GitHub creates by default. An item with no label has an empty list. It can be a negative example, or an item that nobody labelled.
+- The split uses a hash of the ID of the repository, the kind and the number. A new run keeps each item in the same file, also after GitHub renames the repository.
+- Each repository has its own labels, so train and evaluate one repository at a time.
+
+`scripts/sample-labels.py` takes an eval file, never a train file. It writes `eval/labels/OWNER--REPO.sample.parquet`, with the metadata `split` set to `sample`. The repository has `eval/labels/astral-sh--uv.sample.parquet`.
+
+- First, each label of the eval file gets at least 3 items (`--min-per-label`), or all its items if it has fewer. The script takes the smallest items first.
+- Then it adds random items until the text of the sample (URL, title, body and labels) reaches 1,000,000 bytes (`--budget`). A random item has at most 6,000 bytes (`--max-item`). The sample thus has more short items than the full data.
+- The seed is fixed: the same input gives the same sample. A new export from a database that changed gives another sample.
+- A label that has no item in the eval file is not in the sample.
+
+The tests of the query and of the split are in `tests/test_export_labels.py`. `scripts/sample-labels.py` has no tests.
