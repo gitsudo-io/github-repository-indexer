@@ -418,7 +418,7 @@ The service has golden data, to measure the quality and the speed of the search 
 | :-- | :-- | :-- |
 | `eval/queries/*.yaml`: queries with the items that are the right answer | By hand | `scripts/evaluate-search.py` (recall@k, MRR, p50 and p95) |
 | `eval/links/*.yaml`: the links that GitHub records | `scripts/export-links.py` | `scripts/evaluate-related.py` (recall@10 and MRR of the related list) |
-| `eval/duplicates/*.yaml`: an item and the item that it repeats | `scripts/export-duplicates.py` | Nothing yet. It is for the later "find possible duplicates" feature |
+| `eval/duplicates/*.parquet`: an item and the item that it repeats | `scripts/export-duplicates.py` | Nothing yet. It is for the later "find possible duplicates" feature |
 
 `scripts/benchmark.py` measures the requests each second and the latency of `/search`.
 
