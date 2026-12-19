@@ -41,12 +41,22 @@ SCHEMA = pa.schema(
 )
 
 QUERY = """
-SELECT i.repository, i.kind, i.number, h.html_url, i.title, i.body, i.state,
-       COALESCE(array_agg(h.label_name ORDER BY h.label_name)
-                FILTER (WHERE h.label_name IS NOT NULL), '{}') AS labels
+WITH item_urls AS (
+    SELECT 'pull_request' AS kind, id, html_url FROM pull_requests
+    UNION ALL
+    SELECT 'issue', id, html_url FROM issues
+),
+item_label_names AS (
+    SELECT il.kind, il.id, array_agg(l.name ORDER BY l.name) AS labels
+    FROM item_labels il
+    JOIN labels l ON l.id = il.label_id
+    GROUP BY il.kind, il.id
+)
+SELECT i.repository, i.kind, i.number, u.html_url, i.title, i.body, i.state,
+       COALESCE(n.labels, '{}') AS labels
 FROM items_index i
-LEFT JOIN h_item_labels h ON h.kind = i.kind AND h.id = i.id
-GROUP BY i.repository, i.kind, i.number, h.html_url, i.title, i.body, i.state
+JOIN item_urls u ON u.kind = i.kind AND u.id = i.id
+LEFT JOIN item_label_names n ON n.kind = i.kind AND n.id = i.id
 ORDER BY i.repository, i.kind, i.number
 """
 
