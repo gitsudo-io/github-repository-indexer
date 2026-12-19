@@ -1,6 +1,6 @@
 """Write the golden dataset of the duplicates of a public repository, from GitHub.
 
-Usage: uv run scripts/export-duplicates.py OWNER/REPO [--output eval/duplicates/OWNER--REPO.yaml]
+Usage: uv run scripts/export-duplicates.py OWNER/REPO [--output eval/duplicates/OWNER--REPO.parquet]
 
 The script searches GitHub for the items that are closed as duplicates, that have the label
 `duplicate`, or that have the word "duplicate" or "dupe" in the body or a comment. A pair comes
@@ -10,6 +10,10 @@ with these searches is not in the file.
 
 The script reads INDEXER_GITHUB_TOKEN and never prints it. It refuses a private repository,
 because the file goes into this repository.
+
+The file is Parquet. The repository is in the metadata (`repository`), with a `note`. The rows
+have the text columns `source`, `target`, `origin` and `certainty`. A source or a target is a
+number (of the same repository) or `owner/name#number`.
 
 Exit code: 0 when the file is written, 1 on an error, 2 when the arguments or the settings are
 not valid.
@@ -23,7 +27,8 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHttpxAdapter
 from indexer.domain.golden_duplicates import (
@@ -131,26 +136,44 @@ async def read_duplicates(run: Run, repository: str) -> list[GoldenDuplicate]:
     return merge_duplicates(found)
 
 
-def to_yaml(repository: str, duplicates: list[GoldenDuplicate]) -> str:
-    def short(key: str) -> int | str:
-        name, _, number = key.rpartition("#")
-        return int(number) if name.lower() == repository.lower() else key
+NOTE = "Made by scripts/export-duplicates.py. `source` is a duplicate of `target`."
+COLUMNS = ("source", "target", "origin", "certainty")
 
-    lines = [
-        "# Made by scripts/export-duplicates.py. `source` is a duplicate of `target`.",
-        f"repository: {repository}",
-        "duplicates:" if duplicates else "duplicates: []",
-    ]
-    for item in duplicates:
-        entry = {
+
+def write_parquet(path: Path, repository: str, duplicates: list[GoldenDuplicate]) -> None:
+    def short(key: str) -> str:
+        name, _, number = key.rpartition("#")
+        return number if name.lower() == repository.lower() else key
+
+    rows = [
+        {
             "source": short(item.source),
             "target": short(item.target),
             "origin": item.origin,
             "certainty": item.certainty,
         }
-        text = yaml.safe_dump(entry, default_flow_style=True, sort_keys=False, width=200)
-        lines.append(f"  - {text.strip()}")
-    return "\n".join(lines) + "\n"
+        for item in duplicates
+    ]
+    schema = pa.schema([(column, pa.string()) for column in COLUMNS])
+    schema = schema.with_metadata({"repository": repository, "note": NOTE})
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), path, compression="zstd")
+
+
+def read_parquet(path: Path) -> dict[str, Any]:
+    """Read a file back, as the mapping that `parse_golden_duplicates` takes."""
+    table = pq.read_table(path)
+    repository = (table.schema.metadata or {}).get(b"repository")
+    if repository is None:
+        raise ValueError(f"{path} has no `repository` in its metadata")
+
+    def value(text: str) -> int | str:
+        return int(text) if text.isdigit() else text
+
+    rows = [
+        {**row, "source": value(row["source"]), "target": value(row["target"])}
+        for row in table.to_pylist()
+    ]
+    return {"repository": repository.decode(), "duplicates": rows}
 
 
 async def export(token: str, owner: str, name: str) -> tuple[str, list[GoldenDuplicate]]:
@@ -167,7 +190,7 @@ async def export(token: str, owner: str, name: str) -> tuple[str, list[GoldenDup
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("repository", metavar="OWNER/REPO")
-    parser.add_argument("--output", type=Path, help="default: eval/duplicates/OWNER--REPO.yaml")
+    parser.add_argument("--output", type=Path, help="default: eval/duplicates/OWNER--REPO.parquet")
     args = parser.parse_args(argv)
     owner, _, name = args.repository.partition("/")
     if not owner or not name or "/" in name:
@@ -181,9 +204,9 @@ def main(argv: list[str] | None = None) -> int:
     except (GitHubError, PrivateRepositoryError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    output = args.output or FOLDER / f"{repository.replace('/', '--')}.yaml"
+    output = args.output or FOLDER / f"{repository.replace('/', '--')}.parquet"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(to_yaml(repository, duplicates))
+    write_parquet(output, repository, duplicates)
     print(f"wrote {len(duplicates)} duplicates to {output}")
     return 0
 

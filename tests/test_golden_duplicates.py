@@ -1,8 +1,8 @@
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from postgres_support import load_script
 
 from indexer.domain.golden_duplicates import (
@@ -42,7 +42,7 @@ def node(number: int, *comments: str, **extra: Any) -> dict[str, Any]:
     }
 
 
-def test_export_merges_the_searches_and_reads_back() -> None:
+def test_export_merges_the_searches_and_reads_back(tmp_path: Path) -> None:
     original = {"number": 1, "repository": {"nameWithOwner": "o/r"}}
     marked = node(2, "Possibly a duplicate of #1", duplicateOf=original)
 
@@ -58,7 +58,26 @@ def test_export_merges_the_searches_and_reads_back() -> None:
     found = asyncio.run(script.read_duplicates(run, "o/r"))
 
     assert found == [GoldenDuplicate("o/r#2", "o/r#1", "github", "confirmed")]
-    assert parse_golden_duplicates(yaml.safe_load(script.to_yaml("o/r", found))) == found
+    script.write_parquet(tmp_path / "o--r.parquet", "o/r", found)
+    assert parse_golden_duplicates(script.read_parquet(tmp_path / "o--r.parquet")) == found
+
+
+def test_parquet_keeps_the_pairs_of_other_repositories(tmp_path: Path) -> None:
+    pairs = [
+        GoldenDuplicate("o/r#2", "o/r#1", "github", "confirmed"),
+        GoldenDuplicate("o/r#3", "a/b#7", "comment", "possible"),
+    ]
+    path = tmp_path / "o--r.parquet"
+
+    script.write_parquet(path, "o/r", pairs)
+
+    data = script.read_parquet(path)
+    assert data["repository"] == "o/r"
+    assert [(row["source"], row["target"]) for row in data["duplicates"]] == [
+        (2, 1),
+        (3, "a/b#7"),
+    ]
+    assert parse_golden_duplicates(data) == pairs
 
 
 @pytest.mark.parametrize(

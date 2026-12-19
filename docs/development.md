@@ -852,15 +852,15 @@ The script gives recall@10 and MRR over both directions of each link, with the r
 
 ### 10.11 The golden dataset of duplicates
 
-`eval/duplicates/*.yaml` has the pairs of a public repository where one item is a duplicate of another. The file is the ground truth for the evaluation of a later "find possible duplicates" feature. Nothing in the service uses it yet. The script `scripts/export-duplicates.py OWNER/REPO` writes it. It needs `INDEXER_GITHUB_TOKEN`, and it does not print it. It refuses a private repository.
+`eval/duplicates/*.parquet` has the pairs of a public repository where one item is a duplicate of another. The file is the ground truth for the evaluation of a later "find possible duplicates" feature. Nothing in the service uses it yet. The script `scripts/export-duplicates.py OWNER/REPO` writes it. It needs `INDEXER_GITHUB_TOKEN`, and it does not print it. It refuses a private repository.
 
 ```sh
 uv run scripts/export-duplicates.py astral-sh/uv
 ```
 
-Each line of the file is `{source, target, origin, certainty}`. `source` is the duplicate. `target` is the item that it repeats: a number, or `owner/name#number` for another repository.
+The file is Parquet. The repository is in the metadata of the file (`repository`, with a `note`). Each row has the text columns `source`, `target`, `origin` and `certainty`. Look at the file with `datu head eval/duplicates/astral-sh--uv.parquet`. `datu` does not show the metadata yet: read it with `pyarrow` (`pq.read_schema(path).metadata`). `source` is the duplicate. `target` is the item that it repeats: a number (of the repository in the metadata), or `owner/name#number` for another repository.
 
 - `origin` is `github` (the item is closed as a duplicate, and GitHub says which item it repeats), `body` (the text of the item says it) or `comment` (the text of a comment says it).
 - `certainty` is `confirmed` for a clear statement ("duplicate of #12", or "this is the same as #12" in an issue), and `possible` when the text is not sure ("possibly a duplicate of"). Read the `possible` pairs before you use them as truth.
 - The script searches GitHub for items with the mark, the label `duplicate`, or the words "duplicate" or "dupe" in the body or a comment. An item that these searches do not find is not in the file. GitHub search gives only 1,000 results for each query, so a big repository can have pairs that are missing.
-- The code that reads the file is in `src/indexer/domain/golden_duplicates.py`. The tests are in `tests/test_golden_duplicates.py`.
+- `read_parquet` in the script reads the file back. The code that checks the rows is in `src/indexer/domain/golden_duplicates.py`. The tests are in `tests/test_golden_duplicates.py`.

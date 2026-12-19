@@ -1,12 +1,17 @@
 """The golden dataset of duplicates: an item, and the item that it repeats.
 
-The file is YAML (see `eval/duplicates/`). A target is a number (of the same repository) or
-`owner/name#number`.
+The file is Parquet (see `eval/duplicates/`). The repository is in the metadata of the file
+(the key `repository`). Each row has `source`, `target`, `origin` and `certainty`. A source or a
+target is a number (of the same repository) or `owner/name#number`. The code that reads the file
+gives `parse_golden_duplicates` a mapping like this one:
 
-```yaml
-repository: astral-sh/uv
-duplicates:
-  - {source: 23733, target: 23732, origin: github, certainty: confirmed}
+```python
+{
+    "repository": "astral-sh/uv",
+    "duplicates": [
+        {"source": 23733, "target": 23732, "origin": "github", "certainty": "confirmed"},
+    ],
+}
 ```
 
 `origin` says where the pair comes from: GitHub's mark (`github`), or the text of the `body` or
@@ -133,7 +138,7 @@ def merge_duplicates(duplicates: Iterable[GoldenDuplicate]) -> list[GoldenDuplic
 
 
 def parse_golden_duplicates(data: object) -> list[GoldenDuplicate]:
-    """Read the content of the YAML file. Raises `InvalidQuerySetError` if it is not valid."""
+    """Read the content of the file, as a mapping. Raises `InvalidQuerySetError` if not valid."""
     if not isinstance(data, Mapping):
         raise InvalidQuerySetError("the dataset must be a mapping")
     repository, entries = data.get("repository"), data.get("duplicates")
