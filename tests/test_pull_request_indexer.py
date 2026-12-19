@@ -58,3 +58,22 @@ def test_the_hash_changes_with_the_text() -> None:
     a = IndexablePullRequest(1, "Title", "Body")
     assert a.content_hash == IndexablePullRequest(2, "Title", "Body").content_hash
     assert a.content_hash != IndexablePullRequest(1, "Title", "Other").content_hash
+
+
+def test_run_for_indexes_only_the_listed_pull_requests_in_batches() -> None:
+    index, indexer = make()
+
+    assert asyncio.run(indexer.run_for([3, 1], batch_size=1)) == 2
+    assert sorted(index.indexed) == [1, 3]
+    assert asyncio.run(indexer.run()) == 1
+    assert sorted(index.indexed) == [1, 2, 3]
+
+
+def test_run_for_leaves_alone_a_current_pull_request_and_an_unknown_id() -> None:
+    index, indexer = make()
+    asyncio.run(indexer.run_for([1]))
+    vector = index.indexed[1][1]
+
+    assert asyncio.run(indexer.run_for([1, 99])) == 0
+    assert index.indexed[1][1] == vector
+    assert asyncio.run(indexer.run_for([])) == 0

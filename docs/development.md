@@ -657,7 +657,10 @@ The tests are in `tests/test_local_redelivery.py`. They write the files with the
 uv sync --extra embedding
 uv run --extra embedding scripts/index-pull-requests.py                # new and changed pull requests
 uv run --extra embedding scripts/index-pull-requests.py --rebuild      # delete all the rows (also in item_embeddings), then embed all
+uv run --extra embedding scripts/index-pull-requests.py --item pull_request:5918758250   # only this pull request (GitHub ID)
 ```
+
+With `--item pull_request:ID` (you can repeat it), the script indexes only that pull request. `ID` is the number that GitHub gives to the pull request, the same as the `key` of a job in the `jobs` table. The rule below still applies: a pull request that is current is left alone. You cannot use `--item` with `--rebuild`, and each script accepts only its own kind (it names the other script if you give it the other kind). To index the pull requests of a failed job again, use their IDs, then run `scripts/compute-related.py` for them.
 
 The script embeds a pull request only when it has no row, or when the hash of its title and body is not the same as the saved hash. A change of state or labels needs no new embedding: the job copies the new state and labels to `item_embeddings` (and so does `scripts/rebuild-tables.py`). So you can run it after each rebuild of `pull_requests` (section 10.1), which keeps the search rows. Check the result with `psql`:
 
@@ -665,7 +668,7 @@ The script embeds a pull request only when it has no row, or when the hash of it
 SELECT kind, id, vector_dims(embedding) FROM item_embeddings;
 ```
 
-The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the hash, the embeddings are in `item_embeddings`, and `scripts/index-issues.py [--rebuild]` fills them, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
+The issues have the same tables and the same script: `issues` has a `tsvector` column, `issue_search` has the hash, the embeddings are in `item_embeddings`, and `scripts/index-issues.py [--rebuild] [--item issue:ID ...]` fills them, with the same rule (the hash of the title and the body). It needs migration `0009`. The two kinds share the embedder, so they share the model.
 
 ### 10.4 The jobs inside the service
 
