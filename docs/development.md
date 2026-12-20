@@ -246,7 +246,7 @@ The application reads its settings from environment variables with the `INDEXER_
 | `INDEXER_PORT` | `8080` | Port that `uv run indexer` listens on |
 | `INDEXER_GITHUB_WEBHOOK_SECRET` | None | The secret of the GitHub webhook. Required: the service does not start if it is not set or is empty. In `.envrc` it comes from `GITHUB_WEBHOOK_SECRET` in your environment (see 6.1) |
 | `INDEXER_SAVE_DELIVERY_FILES` | `false` | When `true`, the application also saves each delivery as files in `INDEXER_TMP_DIR` (section 7), next to the row in Postgres (see 7.2). Postgres is always the main store |
-| `INDEXER_TMP_DIR` | `tmp` | Folder for the delivery files, when `INDEXER_SAVE_DELIVERY_FILES` is `true` (see 7.2) |
+| `INDEXER_TMP_DIR` | `tmp` | Folder for the delivery files, when `INDEXER_SAVE_DELIVERY_FILES` is `true` (see 7.2), and for `errors.jsonl`. The service adds each error, for example of a failed job, to `errors.jsonl` as one line of JSON |
 | `INDEXER_MODEL_BACKEND` | `auto` | The library that runs the models: `mlx`, `torch` or `auto` (MLX when it is installed, see section 10.9) |
 | `INDEXER_JOB_WORKERS` | `2` | The number of worker threads. Each takes one batch at a time |
 | `INDEXER_JOB_MAX_KEYS` | `16` | The most pull requests that one claim takes, and so the most texts in one embedding call |
