@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from indexer.config import LogLevel
+from indexer.config import LogLevel, get_settings
 
 LEVELS: dict[LogLevel, int] = {
     "critical": logging.CRITICAL,
@@ -67,3 +67,17 @@ def errors_to_file(directory: Path) -> Iterator[None]:
     finally:
         logger.removeHandler(handler)
         handler.close()
+
+
+@contextmanager
+def script_errors(script: str) -> Iterator[None]:
+    """For one run of a script: add its errors to `errors.jsonl`, also the one that stops it.
+
+    The exception goes on to the caller, which reports it to the user.
+    """
+    with errors_to_file(get_settings().tmp_dir):
+        try:
+            yield
+        except Exception:
+            logging.getLogger("indexer.scripts").exception("%s failed", script)
+            raise

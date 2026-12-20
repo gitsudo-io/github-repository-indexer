@@ -47,6 +47,7 @@ arguments or the settings are not valid (this includes a repository that is not 
 
 import argparse
 import asyncio
+import logging
 import os
 import re
 import sys
@@ -62,11 +63,14 @@ from indexer.adapters.outbound.related_items_store_postgres_adapter import (
 )
 from indexer.adapters.outbound.search_backend_postgres_adapter import SearchBackendPostgresAdapter
 from indexer.domain.search import ItemKind
+from indexer.logs import script_errors
 from indexer.ports.related_items_store import PendingSelection, RelatedItemsStore
 from indexer.ports.reranker import Reranker
 from indexer.ports.search_backend import SearchBackend
 from indexer.services.compute_related_items import ComputeRelatedItems
 from indexer.services.find_related_items import FindRelatedItems
+
+logger = logging.getLogger("indexer.scripts")
 
 ALL = 1_000_000
 """More than the number of items: the script reads the list of them once."""
@@ -101,6 +105,7 @@ async def compute_all(
             # so it adds no refresh jobs.
             await jobs[kind].compute(item_id, refresh=force)
         except Exception as error:  # one bad item must not stop the others
+            logger.exception("The %s %s: the related items failed", kind, item_id)
             write(f"error: {kind} {item_id}: {error}")
             failed += 1
         else:
@@ -223,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         print("error: INDEXER_DATABASE_URL is not set", file=sys.stderr)
         return 2
     try:
-        made, failed = asyncio.run(run(url, rebuild=args.rebuild, selection=selection))
+        with script_errors("compute-related.py"):
+            made, failed = asyncio.run(run(url, rebuild=args.rebuild, selection=selection))
     except LookupError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
