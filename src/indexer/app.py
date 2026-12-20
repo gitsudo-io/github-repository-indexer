@@ -61,7 +61,7 @@ from indexer.domain.search import ItemKind
 from indexer.find_related import router as find_related_router
 from indexer.health import ReadinessCheck
 from indexer.health import router as health_router
-from indexer.logs import configure_logging
+from indexer.logs import configure_logging, errors_to_file
 from indexer.ports.delivery_store import DeliveryStore, DeliveryStoreWithJobs
 from indexer.ports.embedder import Embedder
 from indexer.ports.job_handler import JobHandlers
@@ -214,12 +214,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await pool.open()
     if queue_pool is not None:
         queue_pool.open()
-    runner.start()
-    try:
-        yield
-    finally:
-        # `stop` waits for the batch that a worker is doing, so it must not block the loop.
-        await asyncio.to_thread(runner.stop)
+    # The file is open while the jobs run, so it gets the errors of the last batch too.
+    with errors_to_file(settings.tmp_dir):
+        runner.start()
+        try:
+            yield
+        finally:
+            # `stop` waits for the batch that a worker is doing, so it must not block the loop.
+            await asyncio.to_thread(runner.stop)
         if queue_pool is not None:
             queue_pool.close()
         if pool is not None:

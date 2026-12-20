@@ -38,6 +38,7 @@ from indexer.adapters.outbound.issue_search_index_postgres_adapter import (
     IssueSearchIndexPostgresAdapter,
 )
 from indexer.adapters.outbound.models import make_embedder
+from indexer.logs import script_errors
 from indexer.services.issue_indexer import IssueIndexer
 
 VECTOR_SIZE = 1024
@@ -112,9 +113,9 @@ def main(argv: list[str] | None = None) -> int:
         print("error: INDEXER_DATABASE_URL is not set", file=sys.stderr)
         return 2
     try:
-        count = asyncio.run(
-            index(url, args.batch_size, rebuild=args.rebuild, items=tuple(dict.fromkeys(args.item)))
-        )
+        with script_errors("index-issues.py"):
+            items = tuple(dict.fromkeys(args.item))
+            count = asyncio.run(index(url, args.batch_size, rebuild=args.rebuild, items=items))
     except (psycopg.Error, RuntimeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
