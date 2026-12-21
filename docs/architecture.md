@@ -376,6 +376,7 @@ flowchart LR
 | `scripts/backfill.py` | Composition root (a script; pull requests and issues) | `scripts/backfill.py` |
 | `ItemKind`, `SearchMode`, `SearchFilters`, `SearchHit` | Domain | `src/indexer/domain/search.py` |
 | `SearchBackend` | Port (outbound) | `src/indexer/ports/search_backend.py` |
+| `SearchBackendGithubAdapter` | Adapter (outbound; the semantic search of GitHub for issues, only to compare it with ours in `scripts/evaluate-search.py`; it has only `search`) | `src/indexer/adapters/outbound/search_backend_github_adapter.py` |
 | `SearchBackendPostgresAdapter` | Adapter (outbound; lexical, dense and hybrid in SQL; the dense part uses the HNSW index) | `src/indexer/adapters/outbound/search_backend_postgres_adapter.py` |
 | `Reranker` | Port (outbound; scores a query and documents) | `src/indexer/ports/reranker.py` |
 | `RerankingSearchBackend` | A `SearchBackend` that reranks the results of another one | `src/indexer/services/reranking_search_backend.py` |

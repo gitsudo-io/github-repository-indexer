@@ -775,6 +775,15 @@ uv run --extra embedding scripts/evaluate-search.py eval/queries/github-reposito
 - The table has the recall at `k` (the share of the relevant pull requests in the first `k` results, `--k`, 10 by default), the MRR (the mean of 1 divided by the rank of the first relevant result), and the p50 and p95 time of the search in milliseconds. The time does not include the embedding of the query. The script also prints the size of the two search indexes, and the relevant pull requests that were not found.
 - The text is also saved to `tmp/eval-DATE.md`, or to `--output`. `--kind` (`all` by default, `pull_request` or `issue`) selects what is searched.
 - Variants are in `VARIANTS` in the script: `lexical`, `dense` and `hybrid` (the three modes of the Postgres backend), and the same three with a reranker: `lexical-rerank`, `dense-rerank` and `hybrid-rerank` (`RerankingSearchBackend`). The time of a `-rerank` variant includes the reranker. A new approach is one more entry that builds a `Variant` (a `SearchBackend` and a mode).
+- `--repository OWNER/NAME` searches one repository only. `--sample N` runs N random queries of the set (`--seed` gives the same N again).
+- **Compare with GitHub.** GitHub has a semantic search for issues (`search_type=semantic` of `GET /search/issues`). The variants `github-semantic` and `github-hybrid` ask it, with the same labelled queries, so one table shows both. They are not in the default variants, because GitHub gives only 10 of these requests a minute: the script waits 6.5 seconds between two requests, and a set of 20 queries takes about 2 minutes. They need `INDEXER_GITHUB_TOKEN`, `--kind issue` and one repository (`--repository`, or the `repository` of the query set). GitHub has no semantic search for pull requests: it answers with a keyword search, and the adapter stops with an error when that happens. The answers are kept in `tmp/github-search-cache.json`, so a query costs one request only once (`--refresh-github` asks again). The adapter is `SearchBackendGithubAdapter`, and its tests are in `tests/test_search_backend_github.py`:
+
+  ```sh
+  uv run --extra embedding scripts/evaluate-search.py eval/queries/yaml-schema-issues.yaml --kind issue --variant hybrid-rerank --variant github-semantic --sample 5 --seed 1
+  ```
+
+  GitHub gives the same score (1.0) to every result, so only the order of the results has a meaning.
+
 - A small corpus makes `recall@10` look good: with 19 pull requests, the first 10 results are half of the corpus. Use a small `--k` until the corpus is larger.
 - The tests are in `tests/test_evaluation.py`.
 
