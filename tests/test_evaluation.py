@@ -13,6 +13,7 @@ from indexer.domain.evaluation import (
     percentile,
     recall_at_k,
     reciprocal_rank,
+    sample_queries,
 )
 from indexer.domain.search import SearchMode
 from indexer.services.evaluate_search import EvaluateSearch, Variant
@@ -135,3 +136,27 @@ def test_the_table_has_a_row_for_each_variant() -> None:
     assert lines[0].startswith("| Variant | Queries | Recall@5 | MRR |")
     assert [line.split("|")[1].strip() for line in lines[2:]] == ["lexical", "dense"]
     assert format_table([]) == ""
+
+
+# ---- a sample of the queries ----
+
+
+def test_a_sample_has_the_given_number_of_queries_in_their_order_and_repeats_with_the_seed() -> (
+    None
+):
+    queries = [LabelledQuery(f"q{n}", frozenset({"o/r#1"})) for n in range(20)]
+
+    first = sample_queries(queries, 5, seed=3)
+
+    assert len(first) == 5
+    assert first == sorted(first, key=queries.index)
+    assert first == sample_queries(queries, 5, seed=3)
+    assert first != sample_queries(queries, 5, seed=4)
+
+
+def test_a_sample_of_more_queries_than_there_are_gives_all_of_them() -> None:
+    queries = [LabelledQuery("q", frozenset({"o/r#1"}))]
+
+    assert sample_queries(queries, 10) == queries
+    with pytest.raises(ValueError, match="1 or more"):
+        sample_queries(queries, 0)

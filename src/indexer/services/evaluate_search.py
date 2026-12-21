@@ -3,6 +3,7 @@
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from indexer.domain.evaluation import (
     LabelledQuery,
@@ -10,9 +11,26 @@ from indexer.domain.evaluation import (
     VariantReport,
     hit_key,
 )
-from indexer.domain.search import SearchFilters, SearchMode
+from indexer.domain.search import SearchFilters, SearchHit, SearchMode
 from indexer.ports.embedder import Embedder
-from indexer.ports.search_backend import SearchBackend
+
+
+class Searches(Protocol):
+    """What a variant needs from a backend: the `search` of the `SearchBackend` port.
+
+    A `SearchBackend` matches it. So does a service that can only search, for example the
+    semantic search of GitHub.
+    """
+
+    async def search(
+        self,
+        query: str,
+        vector: Sequence[float] | None,
+        *,
+        mode: SearchMode,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[SearchHit]: ...
 
 
 @dataclass(frozen=True)
@@ -20,7 +38,7 @@ class Variant:
     """A way to search that we want to measure: a backend (or one setting of it) and a mode."""
 
     name: str
-    backend: SearchBackend
+    backend: Searches
     mode: SearchMode = SearchMode.HYBRID
     filters: SearchFilters = field(default_factory=SearchFilters)
 

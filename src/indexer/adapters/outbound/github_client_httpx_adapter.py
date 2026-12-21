@@ -255,7 +255,7 @@ class GitHubClientHttpxAdapter:
                 raise GitHubError(f"cannot reach GitHub: {error}") from error
             if response.status_code == 200 or (response.status_code == 304 and not_modified):
                 return response
-            wait = _rate_limit_wait(response)
+            wait = rate_limit_wait(response)
             if wait is None or wait > MAX_WAIT_SECONDS or attempt == MAX_TRIES:
                 raise GitHubError(_describe(response, wait))
             logger.warning("GitHub rate limit: waiting %.0f s", wait)
@@ -296,7 +296,7 @@ def _updated_before(item: object, since: datetime) -> bool:
         return False
 
 
-def _rate_limit_wait(response: httpx2.Response) -> float | None:
+def rate_limit_wait(response: httpx2.Response) -> float | None:
     """Seconds to wait if the response means "limit reached", else None."""
     if response.status_code not in (403, 429):
         return None

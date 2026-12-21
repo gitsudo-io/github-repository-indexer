@@ -1,6 +1,7 @@
 """The measures of a search: a labelled query set, recall, MRR and latency."""
 
 import math
+import random
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -83,6 +84,18 @@ def reciprocal_rank(ranked: Sequence[str], relevant: frozenset[str]) -> float:
         if key in relevant:
             return 1.0 / rank
     return 0.0
+
+
+def sample_queries(
+    queries: Sequence[LabelledQuery], count: int, seed: int | None = None
+) -> list[LabelledQuery]:
+    """`count` queries picked at random, in their original order. The same seed, the same ones."""
+    if count < 1:
+        raise ValueError("count must be 1 or more")
+    if count >= len(queries):
+        return list(queries)
+    picked = sorted(random.Random(seed).sample(range(len(queries)), count))
+    return [queries[index] for index in picked]
 
 
 def percentile(values: Sequence[float], share: float) -> float:
