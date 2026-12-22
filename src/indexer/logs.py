@@ -1,11 +1,15 @@
 """Logging setup for the `indexer` loggers."""
 
+import copy
 import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+from uvicorn.config import LOGGING_CONFIG
 
 from indexer.config import LogLevel, get_settings
 
@@ -19,14 +23,45 @@ LEVELS: dict[LogLevel, int] = {
 }
 
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+"""The format of each log line of the application and of the libraries, with the local time."""
+
+UVICORN_DEFAULT_FORMAT = "%(asctime)s %(levelprefix)s %(message)s"
+UVICORN_ACCESS_FORMAT = (
+    '%(asctime)s %(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s'
+)
+
+_HANDLER_MARK = "_indexer_root_handler"
+
+
 def configure_logging(level: LogLevel) -> None:
-    """Send the `indexer` logs to stderr at `level`. Safe to call more than once."""
-    logger = logging.getLogger("indexer")
-    logger.setLevel(LEVELS[level])
-    if not logger.handlers:
+    """Send the logs to stderr with the time. Safe to call more than once.
+
+    The root logger gets one handler, so a library that uses `logging` (for example
+    `psycopg_pool`) also shows the time. The root logger keeps the level `warning`. The
+    `indexer` loggers use `level` and send their lines to the root handler.
+    """
+    root = logging.getLogger()
+    if root.level == logging.NOTSET or root.level > logging.WARNING:
+        root.setLevel(logging.WARNING)
+    if not any(getattr(handler, _HANDLER_MARK, False) for handler in root.handlers):
         handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
-        logger.addHandler(handler)
+        handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        setattr(handler, _HANDLER_MARK, True)
+        root.addHandler(handler)
+    logging.getLogger("indexer").setLevel(LEVELS[level])
+
+
+def uvicorn_log_config() -> dict[str, Any]:
+    """The log configuration of uvicorn, with the time at the start of each line.
+
+    It is `uvicorn.config.LOGGING_CONFIG` with two format strings changed.
+    `scripts/uvicorn-log.json` is a copy, for the option `--log-config`.
+    """
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config["formatters"]["default"]["fmt"] = UVICORN_DEFAULT_FORMAT
+    config["formatters"]["access"]["fmt"] = UVICORN_ACCESS_FORMAT
+    return config
 
 
 ERRORS_FILE = "errors.jsonl"

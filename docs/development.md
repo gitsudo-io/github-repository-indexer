@@ -260,8 +260,12 @@ The application reads its settings from environment variables with the `INDEXER_
 For development, with automatic reload when a file changes:
 
 ```sh
-uv run uvicorn indexer.app:app --reload --reload-dir src --port 8080
+uv run uvicorn indexer.app:app --reload --reload-dir src --port 8080 --log-config scripts/uvicorn-log.json
 ```
+
+The `--log-config` option puts the local time at the start of each line of uvicorn, for example `2026-12-22 08:14:19,190 INFO ...`. The application and the libraries that use `logging`, for example `psycopg_pool`, also show the time. `uv run indexer` does the same without the option. `scripts/uvicorn-log.json` is a copy of `uvicorn_log_config()` in `src/indexer/logs.py`, and a test checks that the two are the same. To write the log to a file and to the terminal, add `2>&1 | tee -a tmp/uvicorn.log` to the command.
+
+The option `--reload` does not reload the file `--log-config`. After a change to the file, stop the service and start it again. A program that writes to stderr with `print`, for example a progress bar, shows no time.
 
 The `--reload-dir src` option limits the watch to `src/`. Changes in `.github`, `docs`, `eval`, `scripts` and `tests` do not restart the service.
 
