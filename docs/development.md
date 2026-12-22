@@ -13,6 +13,7 @@ The project is at an early stage. Each pull request that adds or changes a tool,
 | [`ruff`](https://docs.astral.sh/ruff/) | Latest | Python lint and format | `uv sync` (development dependency, see 1.3) |
 | [`pyright`](https://microsoft.github.io/pyright/) | Latest | Python type check | `uv sync` (development dependency, see 1.3) |
 | [Podman](https://podman.io/) and a compose provider | Latest | Runs the service dependencies (Postgres, Qdrant) from `docker-compose.yml` | You (see 1.4) |
+| [`just`](https://just.systems/) | Latest | Short commands for the service and the checks (optional, see `justfile`). Install it with `brew install just` | You |
 | [`direnv`](https://direnv.net/) | Latest | Activates the virtual environment and sets the `INDEXER_` settings when you enter the project folder | You (see 1.3) |
 | A tunnel tool: [`ngrok`](https://ngrok.com/), [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), or [VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) | Latest | Lets GitHub send webhooks to the application on your computer | You (see 1.5, and 6.2 to start the tunnel). You need only one. `ngrok` is the default |
 
@@ -197,6 +198,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 
 | Path | Contents |
 | :-- | :-- |
+| `justfile` | Short commands for development: `just dev`, `just check`, and others. Run `just` to list them |
 | `pyproject.toml` | Project metadata, dependencies, and the `ruff`, `pyright` and `pytest` settings |
 | `uv.lock` | Exact versions of all dependencies. Commit it with each dependency change |
 | `.python-version` | The Python version that `uv` uses (3.14) |
@@ -269,6 +271,8 @@ The option `--reload` does not reload the file `--log-config`. After a change to
 
 The `--reload-dir src` option limits the watch to `src/`. Changes in `.github`, `docs`, `eval`, `scripts` and `tests` do not restart the service.
 
+With [`just`](https://just.systems/), `just dev` does the same. It loads `.envrc`, uses the absolute path of `scripts/uvicorn-log.json`, and adds the log to `tmp/uvicorn.log`. Its default port is 8081, the port to which the `repobud` forwarder sends the deliveries. Use `just dev 8080` for another port. Stop the service before you switch to a branch that does not have `scripts/uvicorn-log.json`: the reload then fails with `FileNotFoundError`.
+
 This command does not read `INDEXER_HOST` or `INDEXER_PORT`, so give the port on the command line. The default port is 8080. The tunnel forwards to this port.
 
 Without reload, with the host, port and log level from the settings:
@@ -299,6 +303,8 @@ uv run ruff format --check  # format check
 uv run pyright              # type check
 uv run pytest               # tests
 ```
+
+`just check` runs the four commands in this order, and `just lint`, `just format-check`, `just typecheck` and `just test` run one each. `just test -m slow` passes the arguments to `pytest`.
 
 To fix lint findings and format the code:
 

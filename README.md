@@ -29,6 +29,8 @@ curl http://127.0.0.1:8080/readyz
 
 The interactive API documentation is at <http://127.0.0.1:8080/docs>.
 
+With [`just`](https://just.systems/), `just dev` starts the service on port 8081 with the same options and adds the log to `tmp/uvicorn.log`. `just check` runs the lint, the format check, the type check and the tests. Run `just` to list all commands.
+
 ## Learn more
 
 - [docs/development.md](docs/development.md): the tools, the settings, the webhook setup, the scripts and how to run the checks.
