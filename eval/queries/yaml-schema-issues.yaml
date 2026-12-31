@@ -1,5 +1,6 @@
-# Labelled queries for the issues of yaml-schema/yaml-schema. A person has not checked these
-# labels yet. They tell which issues are relevant to each query (by the title and the start of the
+# Labelled queries for the issues of yaml-schema/yaml-schema. A person confirmed the labels of
+# the query "publish releases automatically"; the other labels are not yet checked by a person.
+# They tell which issues are relevant to each query (by the title and the start of the
 # description). A query also finds pull requests: use --kind issue to measure the issues only.
 # Run: scripts/evaluate-search.py eval/queries/yaml-schema-issues.yaml --kind issue --k 3
 repository: yaml-schema/yaml-schema
@@ -12,7 +13,7 @@ queries:
     relevant: [74]
   - query: validate several files in one command
     relevant: [75]
-  - query: publish releases automatically
+  - query: publish releases automatically # human labeled: a person confirmed #19 and #85
     relevant: [19, 85]
   - query: allow more than one type for a property
     relevant: [17]
