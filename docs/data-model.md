@@ -63,7 +63,7 @@ The column `status` has the value `received` for each row. No code changes it at
 
 - **Written by:**
   - `POST /webhooks/github`.
-  - `scripts/backfill.py`, which saves synthetic events.
+  - `scripts/backfill.py` and `scripts/backfiller.py`, which save synthetic events.
   - `scripts/local-redelivery.py`, which loads saved delivery files.
 - **Read by:**
   - The job workers.
@@ -71,7 +71,7 @@ The column `status` has the value `received` for each row. No code changes it at
 
 ### `jobs`
 
-The queue of the work that the workers do (ADR 0007, ADR 0008). A job has a `kind` and a `key`. Jobs with the same kind and key do not run at the same time. `delivery_id` names the event of the job, if it has one.
+The queue of the work that the workers do (ADR 0007, ADR 0008, ADR 0020). A done job is deleted, and a failed job keeps its error in `last_error`. Identical pending jobs are one job. A job has a `kind` and a `key`. Jobs with the same kind and key do not run at the same time. `delivery_id` names the event of the job, if it has one.
 
 | `kind` | `key` | Work |
 | :-- | :-- | :-- |
@@ -84,8 +84,15 @@ The queue of the work that the workers do (ADR 0007, ADR 0008). A job has a `kin
 - **Written by:**
   - `POST /webhooks/github` and `scripts/backfill.py`. Each saves the event and its job in one transaction.
   - The `pull_request` and `issue` workers, which add the `related` and `issue_related` jobs.
-  - The job runner, which changes the status.
+  - The job runner, which changes the status and deletes the done jobs.
 - **Read by:** the job runner.
+
+### `backfill_jobs`
+
+The queue of the backfills (ADR 0020). One row is one run for one repository: what to read (`issues`, `pull_requests`, `since`, `item_limit`), the status (`pending`, `running` or `failed`), and the progress (`progress_kind`, `progress_cursor`, `progress_queued`). `claim` counts the claims, and `failures` the failed tries since the last saved page. A done job is deleted.
+
+- **Written by:** `scripts/backfill.py --queue` and `scripts/backfiller.py`.
+- **Read by:** `scripts/backfiller.py`.
 
 ## Repositories and labels
 

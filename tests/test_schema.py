@@ -294,6 +294,7 @@ def test_jobs_has_the_expected_columns(conn: psycopg.Connection) -> None:
         "run_after": ("timestamp with time zone", "NO"),
         "lease_until": ("timestamp with time zone", "YES"),
         "created_at": ("timestamp with time zone", "NO"),
+        "last_error": ("text", "YES"),
     }
 
 

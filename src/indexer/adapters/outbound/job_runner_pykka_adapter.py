@@ -17,7 +17,7 @@ from collections.abc import Callable, Sequence
 
 import pykka
 
-from indexer.domain.job import BatchResult, Job
+from indexer.domain.job import BatchResult, Job, describe
 from indexer.ports.job_handler import JobHandlerFactory, JobHandlers
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.job_runner import JobRunnerSettings
@@ -68,17 +68,15 @@ class _Worker(pykka.ThreadingActor):
         by_kind: dict[str, list[Job]] = defaultdict(list)
         for job in message:
             by_kind[job.kind].append(job)
-        done: list[int] = []
-        failed: list[int] = []
-        for kind, jobs in by_kind.items():
-            result = self._run(kind, jobs)
-            done += result.done
-            failed += result.failed
+        claimed = {job.id: job for job in message}
         try:
-            if done:
-                self._queue.complete(done)
-            if failed:
-                self._queue.release(failed, self._settings.retry_delay)
+            for kind, jobs in by_kind.items():
+                result = self._run(kind, jobs)
+                if result.done:
+                    self._queue.complete([claimed[job_id] for job_id in result.done])
+                if result.failed:
+                    failed = [claimed[job_id] for job_id in result.failed]
+                    self._queue.release(failed, self._settings.retry_delay, result.error)
         except Exception:
             logger.exception("Could not save the result of a batch. The lease will end.")
         self._free(self.actor_ref)
@@ -89,12 +87,12 @@ class _Worker(pykka.ThreadingActor):
         handler = (self._handlers or {}).get(kind)
         if handler is None or self._loop is None:
             logger.error("There is no handler for jobs of the kind %r", kind)
-            return BatchResult(done=(), failed=ids)
+            return BatchResult(done=(), failed=ids, error=f"no handler for the kind {kind}")
         try:
             return self._loop.run_until_complete(handler.process(jobs))
-        except Exception:
+        except Exception as error:
             logger.exception("A batch of %s jobs of the kind %r failed", len(jobs), kind)
-            return BatchResult(done=(), failed=ids)
+            return BatchResult(done=(), failed=ids, error=describe(error))
 
 
 class _Dispatcher(pykka.ThreadingActor):
@@ -153,7 +151,7 @@ class _Dispatcher(pykka.ThreadingActor):
                 worker.tell(jobs)
             except pykka.ActorDeadError:
                 logger.error("A worker is not running")
-                self._queue.release([job.id for job in jobs], self._settings.retry_delay)
+                self._queue.release(jobs, self._settings.retry_delay, "a worker is not running")
 
     def _arm(self, seconds: float, message: str) -> None:
         def send() -> None:

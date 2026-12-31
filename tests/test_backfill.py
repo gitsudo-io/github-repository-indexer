@@ -232,7 +232,7 @@ def test_in_postgres_a_rerun_keeps_one_event_and_the_job_reads_it(url: str) -> N
     events, jobs, title = asyncio.run(run())
 
     assert [action for _, action in events] == ["backfill"]  # one event, not two
-    assert jobs == 2  # a rerun adds a job. The job does not embed it again: the hash is the same.
+    assert jobs == 1  # the job of the first run still waits, so the rerun adds none
     assert title == "Old one"
 
 

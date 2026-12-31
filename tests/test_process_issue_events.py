@@ -202,7 +202,7 @@ def test_only_a_new_or_changed_text_adds_an_issue_related_job() -> None:
 
     def added() -> list[tuple[str, int]]:
         jobs = setup.queue.claim(100, timedelta(minutes=1))
-        setup.queue.complete([job.id for job in jobs])
+        setup.queue.complete(jobs)
         return [(job.kind, job.key) for job in jobs]
 
     setup.process(setup.job(issue_payload(issue_id=5, title="New"), "d-1"))

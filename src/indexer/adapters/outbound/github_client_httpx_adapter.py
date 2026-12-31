@@ -116,10 +116,17 @@ class GitHubClientHttpxAdapter:
                 yield item
 
     async def get_list_page(
-        self, owner: str, repository: str, name: ListName, url: str | None = None
+        self,
+        owner: str,
+        repository: str,
+        name: ListName,
+        url: str | None = None,
+        *,
+        since: datetime | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         if url is None:
-            params = {"state": "all", "sort": "created", "direction": "desc", "per_page": PAGE_SIZE}
+            sort = "created" if since is None else "updated"
+            params = {"state": "all", "sort": sort, "direction": "desc", "per_page": PAGE_SIZE}
             response = await self._get(f"/repos/{owner}/{repository}/{name}", params)
         else:
             # The URL can come from a file. Never send the token to another host.
@@ -129,7 +136,12 @@ class GitHubClientHttpxAdapter:
         items = response.json()
         if not isinstance(items, list):
             raise GitHubError(f"GitHub gave {type(items).__name__}, and not a list")
-        return items, response.links.get("next", {}).get("url")
+        next_url = response.links.get("next", {}).get("url")
+        if since is not None:
+            for position, item in enumerate(items):
+                if _updated_before(item, since):
+                    return items[:position], None
+        return items, next_url
 
     async def get_repository(self, owner: str, repository: str) -> dict[str, Any]:
         response = await self._get(f"/repos/{owner}/{repository}", None)
@@ -257,7 +269,10 @@ class GitHubClientHttpxAdapter:
                 return response
             wait = _rate_limit_wait(response)
             if wait is None or wait > MAX_WAIT_SECONDS or attempt == MAX_TRIES:
-                raise GitHubError(_describe(response, wait))
+                raise GitHubError(
+                    _describe(response, wait),
+                    permanent=wait is None and _is_permanent(response),
+                )
             logger.warning("GitHub rate limit: waiting %.0f s", wait)
             await self._sleep(wait)
         raise AssertionError("unreachable")  # the loop always returns or raises
@@ -312,6 +327,13 @@ def _rate_limit_wait(response: httpx2.Response) -> float | None:
         except KeyError, ValueError:
             return None
     return None
+
+
+def _is_permanent(response: httpx2.Response) -> bool:
+    """True when a later try would fail the same way."""
+    if response.status_code == 403:  # a secondary rate limit can come with no header
+        return "rate limit" not in response.text.lower()
+    return response.status_code in (401, 404, 410)
 
 
 def _describe(response: httpx2.Response, wait: float | None) -> str:

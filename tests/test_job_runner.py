@@ -70,9 +70,8 @@ def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
         time.sleep(0.01)
 
 
-def all_done(queue: InMemoryJobQueue, count: int) -> bool:
-    statuses = queue.statuses()
-    return len(statuses) == count and set(statuses.values()) == {"done"}
+def all_done(queue: InMemoryJobQueue) -> bool:
+    return not queue.statuses()  # a done job is deleted
 
 
 @pytest.fixture
@@ -110,7 +109,7 @@ def test_notify_runs_the_waiting_jobs(
 
     runner.notify()
 
-    wait_until(lambda: all_done(queue, 3))
+    wait_until(lambda: all_done(queue))
 
 
 def test_jobs_that_nobody_announced_are_found_by_the_poll(
@@ -119,7 +118,7 @@ def test_jobs_that_nobody_announced_are_found_by_the_poll(
     start(runners, queue, RecordingHandler())
     queue.enqueue(KIND, 1, delivery_id="d-1")
 
-    wait_until(lambda: all_done(queue, 1))
+    wait_until(lambda: all_done(queue))
 
 
 def test_the_debounce_makes_one_batch_of_a_burst_for_one_key(
@@ -137,7 +136,7 @@ def test_the_debounce_makes_one_batch_of_a_burst_for_one_key(
         queue.enqueue(KIND, 1, delivery_id=f"d-{number}")
         runner.notify()
 
-    wait_until(lambda: all_done(queue, 3))
+    wait_until(lambda: all_done(queue))
 
     assert handler.batches == [[1, 2, 3]]
 
@@ -158,7 +157,7 @@ def test_a_key_is_never_run_twice_at_once(
         runner.notify()
         time.sleep(0.002)
 
-    wait_until(lambda: all_done(queue, 40))
+    wait_until(lambda: all_done(queue))
 
     assert not handler.overlap
 
@@ -183,7 +182,7 @@ def test_jobs_are_claimed_only_when_a_worker_is_free(
 
     statuses = list(queue.statuses().values())
     assert (statuses.count("running"), statuses.count("pending")) == (4, 6)
-    wait_until(lambda: all_done(queue, 10))
+    wait_until(lambda: all_done(queue))
 
 
 @pytest.mark.parametrize("how", ["result", "raise"])
@@ -196,7 +195,7 @@ def test_a_failed_batch_is_released_and_run_again(
 
     runner.notify()
 
-    wait_until(lambda: all_done(queue, 1))
+    wait_until(lambda: all_done(queue))
     assert len(handler.batches) == 2
 
 
@@ -224,7 +223,7 @@ def test_the_inline_runner_runs_the_waiting_jobs_when_it_is_notified(
 
     runner.notify()
 
-    assert all_done(queue, 2)
+    assert all_done(queue)
     assert handler.batches == [[1, 2]]
 
 
@@ -238,5 +237,5 @@ def test_a_job_of_a_kind_with_no_handler_fails_and_does_not_stop_the_others(
 
     runner.notify()
 
-    wait_until(lambda: queue.statuses()[known] == "done")
+    wait_until(lambda: known not in queue.statuses())
     assert queue.statuses()[unknown] in ("pending", "failed")

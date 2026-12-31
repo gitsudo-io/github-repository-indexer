@@ -45,6 +45,10 @@ from the newest item. A batch does not use the ETags, does not read the links, a
 with `--since`. An item that is made after the first batch is not read by a later batch: use
 `--since` for it.
 
+With `--queue`, the script does not read GitHub. It adds one backfill job, and
+`scripts/backfiller.py` does it: it saves its progress after each page, and tries again after an
+error (see ADR 0020). It does not read the links, and it does not use the ETags.
+
 The script reads INDEXER_DATABASE_URL. It reads INDEXER_GITHUB_TOKEN if it is set (a public
 repository works without a token, but GitHub gives few requests per hour). The script never
 prints the token.
@@ -63,6 +67,7 @@ from pathlib import Path
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
+from indexer.adapters.outbound.backfill_queue_postgres_adapter import BackfillQueuePostgresAdapter
 from indexer.adapters.outbound.backfill_state_file_adapter import BackfillStateFileAdapter
 from indexer.adapters.outbound.delivery_store_postgres_adapter import (
     DeliveryStorePostgresAdapter,
@@ -71,6 +76,7 @@ from indexer.adapters.outbound.github_client_httpx_adapter import GitHubClientHt
 from indexer.adapters.outbound.link_projection_postgres_adapter import (
     LinkProjectionPostgresAdapter,
 )
+from indexer.domain.backfill_job import BackfillRequest
 from indexer.ports.github_client import GitHubError, ListName
 from indexer.services.backfill_batch import BackfillBatch
 from indexer.services.backfill_issues import BackfillIssues
@@ -162,6 +168,13 @@ async def backfill_links(
         await github.aclose()
 
 
+async def queue_job(url: str, request: BackfillRequest) -> tuple[int, bool]:
+    connections: AsyncConnectionPool = AsyncConnectionPool(url, open=False)
+    async with connections as pool:
+        await pool.open()
+        return await BackfillQueuePostgresAdapter(pool).add(request)
+
+
 def repository_name(value: str) -> tuple[str, str]:
     """Read `OWNER/REPO` or a github.com URL (with or without the scheme) of a repository."""
     text = value.strip()
@@ -222,9 +235,16 @@ def main(argv: list[str] | None = None) -> int:
         type=positive,
         help="queue at most this many of each kind, and continue from there the next time",
     )
+    parser.add_argument(
+        "--queue",
+        action="store_true",
+        help="add a backfill job for scripts/backfiller.py, and do not read GitHub",
+    )
     args = parser.parse_args(argv)
+    if args.queue and (args.no_cache or args.kind == "links"):
+        parser.error("--queue does not go with --no-cache or --kind links")
     kinds = KINDS if args.kind == "all" else (args.kind,)
-    if args.limit is not None:
+    if args.limit is not None and not args.queue:
         if args.since is not None:
             parser.error("--limit does not go with --since")
         if args.kind == "links":
@@ -239,6 +259,23 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     token = os.environ.get("INDEXER_GITHUB_TOKEN") or None
     owner, name = args.repository
+    if args.queue:
+        request = BackfillRequest(
+            owner,
+            name,
+            issues="issues" in kinds,
+            pull_requests="pull-requests" in kinds,
+            since=args.since,
+            item_limit=args.limit,
+        )
+        try:
+            job_id, new = asyncio.run(queue_job(url, request))
+        except psycopg.Error as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        state = "added" if new else "it was waiting already"
+        print(f"backfill job {job_id}: {state}. Run scripts/backfiller.py to do it.")
+        return 0
     try:
         results = asyncio.run(
             backfill(

@@ -2,13 +2,20 @@
 
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
-ListName = Literal["pulls", "issues"]
+from indexer.domain.backfill_job import ListName as ListName
 
 
 class GitHubError(RuntimeError):
-    """GitHub did not give the data (for example: not found, no access, or no more requests)."""
+    """GitHub did not give the data (for example: not found, no access, or no more requests).
+
+    `permanent`: a later try would fail the same way (not found, or no access).
+    """
+
+    def __init__(self, message: str, *, permanent: bool = False) -> None:
+        super().__init__(message)
+        self.permanent = permanent
 
 
 class GitHubClient(Protocol):
@@ -37,13 +44,22 @@ class GitHubClient(Protocol):
         ...
 
     async def get_list_page(
-        self, owner: str, repository: str, name: ListName, url: str | None = None
+        self,
+        owner: str,
+        repository: str,
+        name: ListName,
+        url: str | None = None,
+        *,
+        since: datetime | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Give one page of a list, and the URL of the next page (None after the last one).
 
         The list is in the order of creation, the newest first. Without `url`, it is the first
         page. The page of `issues` also has the pull requests. It raises `GitHubError` when
         GitHub refuses.
+
+        With `since`, the list is in the order of the last update, and it ends before the first
+        item that was updated before `since`. Give the same `since` for each page.
         """
         ...
 

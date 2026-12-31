@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from indexer.domain.event_fields import InvalidEventError
-from indexer.domain.job import BatchResult, Job
+from indexer.domain.job import BatchResult, Job, describe
 from indexer.domain.link_event import parse_link_event
 from indexer.ports.delivery_reader import DeliveryReader
 from indexer.ports.link_projection import LinkProjection
@@ -28,15 +28,17 @@ class ProcessLinkEvents:
     async def process(self, jobs: Sequence[Job]) -> BatchResult:
         done: list[int] = []
         failed: list[int] = []
+        error: str | None = None
         for job in sorted(jobs, key=lambda job: job.id):
             try:
                 await self._record(job)
-            except Exception:
+            except Exception as failure:
                 logger.exception("Job %s: cannot record the links", job.id)
+                error = describe(failure)
                 failed.append(job.id)
             else:
                 done.append(job.id)
-        return BatchResult(done=tuple(done), failed=tuple(failed))
+        return BatchResult(done=tuple(done), failed=tuple(failed), error=error)
 
     async def _record(self, job: Job) -> None:
         delivery = await self._deliveries.get(job.delivery_id) if job.delivery_id else None

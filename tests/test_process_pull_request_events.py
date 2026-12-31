@@ -76,7 +76,7 @@ class Setup:
         """The keys of the `related` jobs that the use case added (and takes them out)."""
         claimed = self.queue.claim(100, timedelta(minutes=1))
         assert all(job.kind == RELATED_JOB for job in claimed)
-        self.queue.complete([job.id for job in claimed])
+        self.queue.complete(claimed)
         return sorted(job.key for job in claimed)
 
 

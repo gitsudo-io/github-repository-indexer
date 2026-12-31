@@ -223,6 +223,7 @@ The forwarded address (it ends in `devtunnels.ms`) is the URL for the webhook. T
 | `scripts/evaluate-search.py`, `eval/queries/` | Measures the ways of searching with labelled queries. See section 10.7 |
 | `scripts/benchmark.py`, `scripts/make-benchmark-queries.py` | Measures requests per second and latency of `/search`, and makes its queries. See section 10.8 |
 | `scripts/backfill.py` | Reads the old pull requests and issues of a repository from GitHub and queues them. See section 10.5 |
+| `scripts/backfiller.py` | Does the backfill jobs that `scripts/backfill.py --queue` added. See section 10.5 |
 | `db/migrations/` | The migrations: `NNNN-description.sql` |
 | `docker-compose.yml` | The services for local development (Postgres). See section 8 |
 | `src/indexer/webhooks.py` | `POST /webhooks/github` |
@@ -706,9 +707,9 @@ Run `uv run scripts/migrate-db.py` (it makes the `jobs` table). Use `uv sync --e
 - The webhook saves each `pull_request` event and each `issues` event, with one job, in one transaction, and answers `202`. The request does not project: the job does.
 - A dispatcher claims jobs after the debounce time, only when a worker is free, and gives the claim to that worker. The worker projects the newest event of the pull request, then embeds the new or changed texts in one call, and saves the vectors. The model loads when the first job runs.
 - There are four kinds of job: `pull_request`, `issue`, `related` and `issue_related`. A `pull_request` or `issue` job projects the event, then embeds the item. If the title or the body is new or changed, it adds a related job for the item (section 10.10). A label, a state change or a second delivery of the same text embeds nothing and adds no job.
-- If a job fails, it runs again after 30 seconds, up to three times. After that its status is `failed`. Look at the log for the error.
+- If a job fails, it runs again after 1 minute, then after 2, 4 and so on, at most 1 hour. After 8 tries its status is `failed`, and `last_error` says why. A done job is deleted (ADR 0020).
 - `scripts/index-pull-requests.py` and `scripts/index-issues.py` are not needed for new events. Use it to repair the index, or to rebuild it after a change of the model (`--rebuild`).
-- To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`
+- To see the queue: `SELECT status, count(*) FROM jobs GROUP BY status;`, and for the errors: `SELECT kind, key, last_error FROM jobs WHERE status = 'failed';`
 
 ### 10.5 Backfill the old pull requests and issues of a repository
 
@@ -731,7 +732,17 @@ uv run scripts/backfill.py gitsudo-io/github-repository-indexer --limit 1000    
 - `--since` stops the reading at the first pull request that was updated before the date.
 - ETags: the script remembers the ETag of each page that GitHub gave, in the file `tmp/github-etags.csv` (git ignores `tmp/`). On the next run it sends `If-None-Match`. For a page that did not change, GitHub answers `304 Not Modified` with no body, and this request does not count against the primary rate limit. The script skips that page and goes on to the next one (the file also keeps the `next` link). The script prints how many pages were not modified. It remembers a page only after it saved all the pull requests of the page, so a failure does not hide a page. One changed pull request moves up in the list (the order is by the last update), so the pages before its old place change too, and the script reads them again. The file is a cache: you can delete it. `--no-cache` reads every page again and does not use or change the file. Use it, or delete the file, if you deleted rows of `webhook_events` and want the pull requests back.
 - Batches: with `--limit N`, each run queues at most N pull requests and at most N issues, the most recently created first, and the next run continues where this one stopped. The position of each list is in `tmp/backfill-{pulls,issues}-{owner}--{repo}.json`. `--no-cache` starts again from the newest item. A batch does not use the ETags, does not read the links, and does not go with `--since`. An item that is made after the first batch is not read by a later batch: use `--since` for it.
-- The tests are in `tests/test_backfill.py`, `tests/test_backfill_issues.py` and `tests/test_backfill_batch.py`. They use `httpx2.MockTransport`, so they do not call GitHub.
+- Queued backfills (ADR 0020): `--queue` adds a job and reads nothing. Run the backfiller to do the jobs. It saves the progress after each page, so it continues there after Ctrl-C, a crash or a rate limit. `--queue` does not read the links and does not go with `--no-cache`.
+
+  ```sh
+  uv run scripts/backfill.py astral-sh/ruff --queue
+  uv run scripts/backfiller.py            # waits for more jobs
+  uv run scripts/backfiller.py --once     # stops when no job can run
+  ```
+
+  To see the jobs: `SELECT id, owner, name, status, progress_kind, progress_queued, failures, last_error FROM backfill_jobs;`
+
+- The tests are in `tests/test_backfill_queue.py`, `tests/test_backfill.py`, `tests/test_backfill_issues.py` and `tests/test_backfill_batch.py`. They use `httpx2.MockTransport`, so they do not call GitHub.
 
 ### 10.6 Search the issues and pull requests
 

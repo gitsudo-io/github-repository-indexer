@@ -5,14 +5,15 @@ import hashlib
 import math
 import threading
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from indexer.domain.backfill_job import BackfillJob, BackfillProgress, BackfillRequest
 from indexer.domain.delivery import Delivery
 from indexer.domain.issue_search import IndexableIssue
 from indexer.domain.issue_snapshot import IssueSnapshot
-from indexer.domain.job import BatchResult, Job
+from indexer.domain.job import MAX_ATTEMPTS, MAX_DELAY, BatchResult, Job
 from indexer.domain.pull_request_search import IndexablePullRequest
 from indexer.domain.pull_request_snapshot import PullRequestSnapshot
 from indexer.domain.search import ItemKind, LinkType, SearchFilters, SearchHit, SearchMode
@@ -220,14 +221,16 @@ class _JobRow:
     attempts: int = 0
     run_after: datetime | None = None
     lease_until: datetime | None = None
+    last_error: str | None = None
 
 
 class InMemoryJobQueue:
     """A `JobQueue` that keeps the jobs in a dict. It follows the rules of the port."""
 
-    def __init__(self, max_attempts: int = 3) -> None:
+    def __init__(self, max_attempts: int = MAX_ATTEMPTS) -> None:
         self._max_attempts = max_attempts
         self._rows: dict[int, _JobRow] = {}
+        self._last_id = 0
         self._lock = threading.RLock()  # the runner calls the queue from many threads
 
     def statuses(self) -> dict[int, str]:
@@ -244,8 +247,14 @@ class InMemoryJobQueue:
         payload: Mapping[str, Any] | None = None,
     ) -> int:
         with self._lock:
+            wanted = None if payload is None else dict(payload)
+            for row in self._rows.values():
+                if self._is_pending_copy(row, kind, key, delivery_id, wanted):
+                    row.run_after = datetime.now(UTC)
+                    return row.id
+            self._last_id += 1
             row = _JobRow(
-                id=len(self._rows) + 1,
+                id=self._last_id,
                 kind=kind,
                 key=key,
                 delivery_id=delivery_id,
@@ -289,25 +298,57 @@ class InMemoryJobQueue:
             for row in claimed
         ]
 
-    def complete(self, job_ids: Sequence[int]) -> None:
+    def errors(self) -> dict[int, str | None]:
+        """The last error of each job, for the tests."""
         with self._lock:
-            for job_id in job_ids:
-                row = self._rows[job_id]
-                if row.status == "running":
-                    row.status = "done"
+            return {row.id: row.last_error for row in self._rows.values()}
 
-    def release(self, job_ids: Sequence[int], delay: timedelta) -> None:
+    def complete(self, jobs: Sequence[Job]) -> None:
+        with self._lock:
+            for job in jobs:
+                if self._claimed(job) is not None:
+                    del self._rows[job.id]
+
+    def release(self, jobs: Sequence[Job], delay: timedelta, error: str | None = None) -> None:
         with self._lock:
             now = datetime.now(UTC)
-            for job_id in job_ids:
-                row = self._rows[job_id]
-                if row.status != "running":
+            for job in jobs:
+                row = self._claimed(job)
+                if row is None:
                     continue
+                if any(
+                    self._is_pending_copy(other, row.kind, row.key, row.delivery_id, row.payload)
+                    for other in self._rows.values()
+                ):
+                    del self._rows[row.id]
+                    continue
+                row.last_error = error
                 if row.attempts >= self._max_attempts:
                     row.status = "failed"
                 else:
                     row.status = "pending"
-                    row.run_after = now + delay
+                    row.run_after = now + min(delay * 2 ** (row.attempts - 1), MAX_DELAY)
+
+    def _claimed(self, job: Job) -> _JobRow | None:
+        row = self._rows.get(job.id)
+        if row is None or row.status != "running" or row.attempts != job.attempts:
+            return None
+        return row
+
+    @staticmethod
+    def _is_pending_copy(
+        row: _JobRow,
+        kind: str,
+        key: int,
+        delivery_id: str | None,
+        payload: Mapping[str, Any] | None,
+    ) -> bool:
+        return row.status == "pending" and (row.kind, row.key, row.delivery_id, row.payload) == (
+            kind,
+            key,
+            delivery_id,
+            payload,
+        )
 
     @staticmethod
     def _lease_ended(row: _JobRow, now: datetime) -> bool:
@@ -351,6 +392,7 @@ class InlineJobRunner:
 
     def notify(self) -> None:
         while jobs := self._queue.claim(self._settings.max_keys, self._settings.lease):
+            claimed = {job.id: job for job in jobs}
             done: list[int] = []
             failed: list[int] = []
             for kind in dict.fromkeys(job.kind for job in jobs):
@@ -361,8 +403,96 @@ class InlineJobRunner:
                     result = BatchResult(done=(), failed=tuple(job.id for job in kind_jobs))
                 done += result.done
                 failed += result.failed
-            self._queue.complete(done)
-            self._queue.release(failed, self._settings.retry_delay)
+            self._queue.complete([claimed[job_id] for job_id in done])
+            self._queue.release([claimed[job_id] for job_id in failed], self._settings.retry_delay)
+
+
+@dataclass
+class _BackfillRow:
+    id: int
+    request: BackfillRequest
+    progress: BackfillProgress = field(default_factory=BackfillProgress)
+    status: str = "pending"
+    claim: int = 0
+    failures: int = 0
+    last_error: str | None = None
+    run_after: datetime = field(default_factory=lambda: datetime.min.replace(tzinfo=UTC))
+    lease_until: datetime = field(default_factory=lambda: datetime.min.replace(tzinfo=UTC))
+
+
+class InMemoryBackfillQueue:
+    """A `BackfillQueue` in a dict. It follows the rules of the port."""
+
+    def __init__(self) -> None:
+        self.rows: dict[int, _BackfillRow] = {}
+        self._last_id = 0
+
+    async def add(self, request: BackfillRequest) -> tuple[int, bool]:
+        def same(other: BackfillRequest) -> bool:
+            return replace(other, owner=other.owner.lower(), name=other.name.lower()) == replace(
+                request, owner=request.owner.lower(), name=request.name.lower()
+            )
+
+        for row in self.rows.values():
+            if row.status != "failed" and same(row.request):
+                return row.id, False
+        self._last_id += 1
+        self.rows[self._last_id] = _BackfillRow(self._last_id, request)
+        return self._last_id, True
+
+    async def claim(self, lease: timedelta) -> BackfillJob | None:
+        now = datetime.now(UTC)
+        for row in self.rows.values():
+            if row.status == "running" and row.lease_until <= now:
+                row.failures += 1
+                row.last_error = "the lease ended"
+                row.status = "failed" if row.failures >= MAX_ATTEMPTS else "pending"
+
+        def repository(row: _BackfillRow) -> tuple[str, str]:
+            return row.request.owner.lower(), row.request.name.lower()
+
+        busy = {repository(row) for row in self.rows.values() if row.status == "running"}
+        for row in self.rows.values():
+            if row.status == "pending" and row.run_after <= now and repository(row) not in busy:
+                row.status = "running"
+                row.claim += 1
+                row.lease_until = now + lease
+                return BackfillJob(row.id, row.request, row.progress, row.claim, row.failures)
+        return None
+
+    async def save_progress(
+        self, job: BackfillJob, progress: BackfillProgress, lease: timedelta
+    ) -> bool:
+        row = self._claimed(job)
+        if row is None:
+            return False
+        row.progress, row.failures = progress, 0
+        row.lease_until = datetime.now(UTC) + lease
+        return True
+
+    async def complete(self, job: BackfillJob) -> None:
+        if self._claimed(job) is not None:
+            del self.rows[job.id]
+
+    async def release(self, job: BackfillJob, error: str, *, permanent: bool = False) -> None:
+        row = self._claimed(job)
+        if row is None:
+            return
+        row.run_after = datetime.now(UTC) + min(timedelta(minutes=1) * 2**row.failures, MAX_DELAY)
+        row.failures += 1
+        row.last_error = error
+        row.status = "failed" if permanent or row.failures >= MAX_ATTEMPTS else "pending"
+
+    async def give_back(self, job: BackfillJob) -> None:
+        row = self._claimed(job)
+        if row is not None:
+            row.status, row.run_after = "pending", datetime.now(UTC)
+
+    def _claimed(self, job: BackfillJob) -> _BackfillRow | None:
+        row = self.rows.get(job.id)
+        if row is None or row.status != "running" or row.claim != job.claim:
+            return None
+        return row
 
 
 class FakeGitHubClient:
@@ -418,9 +548,17 @@ class FakeGitHubClient:
             yield item
 
     async def get_list_page(
-        self, owner: str, repository: str, name: str, url: str | None = None
+        self,
+        owner: str,
+        repository: str,
+        name: str,
+        url: str | None = None,
+        *,
+        since: datetime | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         items = self.pull_requests if name == "pulls" else self.issues
+        if since is not None:
+            items = [i for i in items if datetime.fromisoformat(i["updated_at"]) >= since]
         start = int(url or 0)
         end = start + self.page_size
         return items[start:end], str(end) if end < len(items) else None
