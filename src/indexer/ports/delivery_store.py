@@ -30,7 +30,8 @@ class DeliveryStoreWithJobs(DeliveryStore, Protocol):
 
         It returns the locations.
 
-        A redelivery makes one more job. This is harmless: the job reads the saved event, and
+        A redelivery adds no job while the job of the first delivery waits. After that job
+        started, it makes one more job. This is harmless: the job reads the saved event, and
         the projection ignores an event that is older than the data.
         """
         ...

@@ -1,5 +1,6 @@
 """The contract of the `JobQueue` port, run against each adapter."""
 
+import time
 from collections.abc import Callable, Generator
 from datetime import timedelta
 
@@ -81,39 +82,35 @@ def test_a_running_key_is_not_given_again(queue: JobQueue) -> None:
 
 
 def test_a_job_that_arrives_while_its_key_runs_waits_for_the_next_claim(queue: JobQueue) -> None:
-    first = queue.enqueue(KIND, key=1, delivery_id="d-1")
-    queue.claim(max_keys=1, lease=LEASE)
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
+    first = queue.claim(max_keys=1, lease=LEASE)
     late = queue.enqueue(KIND, key=1, delivery_id="d-2")
 
-    queue.complete([first])
+    queue.complete(first)
 
     assert ids(queue.claim(max_keys=1, lease=LEASE)) == [late]
 
 
 def test_a_completed_job_does_not_come_back(queue: JobQueue) -> None:
-    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
-    queue.claim(max_keys=1, lease=LEASE)
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
 
-    queue.complete([job_id])
+    queue.complete(queue.claim(max_keys=1, lease=LEASE))
 
     assert queue.claim(max_keys=1, lease=LEASE) == []
 
 
 def test_a_released_job_runs_again_with_one_more_attempt(queue: JobQueue) -> None:
     job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
-    queue.claim(max_keys=1, lease=LEASE)
-
-    queue.release([job_id], delay=NOW)
+    queue.release(queue.claim(max_keys=1, lease=LEASE), delay=NOW)
 
     jobs = queue.claim(max_keys=1, lease=LEASE)
     assert [(job.id, job.attempts) for job in jobs] == [(job_id, 2)]
 
 
 def test_a_released_job_waits_for_its_delay(queue: JobQueue) -> None:
-    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
-    queue.claim(max_keys=1, lease=LEASE)
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
 
-    queue.release([job_id], delay=timedelta(hours=1))
+    queue.release(queue.claim(max_keys=1, lease=LEASE), delay=timedelta(hours=1))
 
     assert queue.claim(max_keys=1, lease=LEASE) == []
 
@@ -122,17 +119,17 @@ def test_a_job_fails_after_its_last_attempt(make_queue: QueueFactory) -> None:
     queue = make_queue(2)
     job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
     for _ in range(2):
-        assert ids(queue.claim(max_keys=1, lease=LEASE)) == [job_id]
-        queue.release([job_id], delay=NOW)
+        jobs = queue.claim(max_keys=1, lease=LEASE)
+        assert ids(jobs) == [job_id]
+        queue.release(jobs, delay=NOW)
 
     assert queue.claim(max_keys=1, lease=LEASE) == []
 
 
 def test_a_failed_job_does_not_block_later_jobs_of_its_key(make_queue: QueueFactory) -> None:
     queue = make_queue(1)
-    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
-    queue.claim(max_keys=1, lease=LEASE)
-    queue.release([job_id], delay=NOW)
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
+    queue.release(queue.claim(max_keys=1, lease=LEASE), delay=NOW)
 
     later = queue.enqueue(KIND, key=1, delivery_id="d-2")
 
@@ -183,3 +180,60 @@ def test_a_job_keeps_its_kind_its_delivery_and_its_payload(queue: JobQueue) -> N
         None,
         {"repository": "o/r", "page": 3},
     )
+
+
+def test_an_identical_pending_job_is_added_once(queue: JobQueue) -> None:
+    first = queue.enqueue(KIND, key=1, delivery_id="d-1")
+    again = queue.enqueue(KIND, key=1, delivery_id="d-1")
+    other = queue.enqueue(KIND, key=1, delivery_id="d-2")
+    refresh = queue.enqueue("related", key=1, payload={"refresh": True})
+    queue.enqueue("related", key=1, payload={"refresh": True})
+    own = queue.enqueue("related", key=1)
+
+    assert again == first
+    assert ids(queue.claim(max_keys=10, lease=LEASE)) == [first, other, refresh, own]
+
+
+def test_an_identical_job_lets_a_waiting_retry_run_at_once(queue: JobQueue) -> None:
+    job_id = queue.enqueue(KIND, key=1, delivery_id="d-1")
+    queue.release(queue.claim(max_keys=1, lease=LEASE), delay=timedelta(hours=1))
+
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
+
+    assert ids(queue.claim(max_keys=1, lease=LEASE)) == [job_id]
+
+
+def test_a_released_job_is_dropped_when_an_identical_job_is_pending(queue: JobQueue) -> None:
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
+    running = queue.claim(max_keys=1, lease=LEASE)
+    pending = queue.enqueue(KIND, key=1, delivery_id="d-1")
+
+    queue.release(running, delay=NOW, error="boom")
+
+    assert ids(queue.claim(max_keys=1, lease=LEASE)) == [pending]
+
+
+def test_an_old_claim_cannot_change_a_job_that_was_claimed_again(queue: JobQueue) -> None:
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
+    old = queue.claim(max_keys=1, lease=NOW)
+    new = queue.claim(max_keys=1, lease=LEASE)
+
+    queue.complete(old)
+    queue.release(old, delay=NOW)
+
+    assert queue.claim(max_keys=1, lease=LEASE) == []
+    queue.release(new, delay=NOW)
+    assert [job.attempts for job in queue.claim(max_keys=1, lease=LEASE)] == [3]
+
+
+def test_the_delay_doubles_with_each_attempt(queue: JobQueue) -> None:
+    queue.enqueue(KIND, key=1, delivery_id="d-1")
+    queue.release(queue.claim(max_keys=1, lease=LEASE), delay=NOW)
+    second = queue.claim(max_keys=1, lease=LEASE)
+
+    queue.release(second, delay=timedelta(milliseconds=300))
+
+    time.sleep(0.4)  # longer than the base delay, shorter than the double
+    assert queue.claim(max_keys=1, lease=LEASE) == []
+    time.sleep(0.4)
+    assert [job.attempts for job in queue.claim(max_keys=1, lease=LEASE)] == [3]

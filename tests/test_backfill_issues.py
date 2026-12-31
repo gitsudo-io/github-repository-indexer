@@ -287,7 +287,7 @@ def test_in_postgres_a_backfilled_issue_is_projected_and_indexed(url: str) -> No
     events, jobs, result, issues, indexed, labels = asyncio.run(run())
 
     assert [(e, a) for _, e, a in events] == [("issues", "backfill")]  # one event, not two
-    assert [(kind, key) for _, kind, key, _ in jobs] == [(ISSUE_JOB, 8), (ISSUE_JOB, 8)]
+    assert [(kind, key) for _, kind, key, _ in jobs] == [(ISSUE_JOB, 8)]
     assert result.failed == ()
     assert issues == [("The parser fails on tabs", 4)]
     assert indexed == (1,)

@@ -311,7 +311,7 @@ The foreign keys wait until the commit, so a table that other tables point to ca
 
 ## Jobs
 
-The queue is the table `jobs` in Postgres (ADR 0007). A job has a `kind` (what to do), a `key` (the ID of the item), the `delivery_id` of its event or a `payload`, a status (`pending`, `running`, `done` or `failed`), a count of attempts, a time to run after, and a lease time.
+The queue is the table `jobs` in Postgres (ADR 0007). A job has a `kind` (what to do), a `key` (the ID of the item), the `delivery_id` of its event or a `payload`, a status (`pending`, `running` or `failed`), a count of attempts, a time to run after, a lease time, and the last error. A done job is deleted. An identical pending job is added once. A failed job waits 1 minute, doubled each time up to 1 hour, and is `failed` after 8 tries (ADR 0020).
 
 | Kind | Made by | What the job does |
 | :-- | :-- | :-- |
@@ -333,6 +333,19 @@ flowchart LR
 - `JobQueue` is the port, with the Postgres adapter `JobQueuePostgresAdapter`. A claim runs under an advisory lock. The database orders the jobs by key, and a worker takes up to `INDEXER_JOB_MAX_KEYS` keys, so the texts of one batch go to the embedder in one call (ADR 0008).
 - `JobRunner` is the port for the actors. The Pykka adapter has one dispatcher and `INDEXER_JOB_WORKERS` workers (ADR 0009). The dispatcher claims jobs only when a worker is free (ADR 0016). It waits `INDEXER_JOB_DEBOUNCE_MS` after a webhook, so that events that arrive together become one batch.
 - With `INDEXER_JOB_RELATED=false`, no job computes or refreshes the related lists. Use it for a large backfill.
+
+### Backfill jobs
+
+A queued backfill is a row of `backfill_jobs` (port `BackfillQueue`, adapter `BackfillQueuePostgresAdapter`). `scripts/backfiller.py` claims one job and runs the use case `RunBackfillJob`, which reads one page of GitHub at a time, saves each item as a synthetic event with a job, and then saves the progress (ADR 0020).
+
+```mermaid
+flowchart LR
+    cli["scripts/backfill.py --queue"] --> queue[("backfill_jobs")]
+    queue --> backfiller["scripts/backfiller.py<br/>(RunBackfillJob)"]
+    backfiller -->|one page| github["GitHub API"]
+    backfiller --> events[("webhook_events")]
+    backfiller --> jobs[("jobs")]
+```
 
 ## The search index
 

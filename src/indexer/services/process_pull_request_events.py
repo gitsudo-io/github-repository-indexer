@@ -6,7 +6,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 
-from indexer.domain.job import RELATED_JOB, BatchResult, Job
+from indexer.domain.job import RELATED_JOB, BatchResult, Job, describe
 from indexer.domain.pull_request_snapshot import (
     InvalidPullRequestEventError,
     PullRequestSnapshot,
@@ -59,12 +59,14 @@ class ProcessPullRequestEvents:
             by_key[job.key].append(job)
 
         failed_keys: set[int] = set()
+        error: str | None = None
         projected: list[int] = []
         for key, key_jobs in by_key.items():
             try:
                 await self._project(key_jobs)
-            except Exception:
+            except Exception as failure:
                 logger.exception("Pull request %s: the projection failed", key)
+                error = describe(failure)
                 failed_keys.add(key)
             else:
                 projected.append(key)
@@ -77,14 +79,15 @@ class ProcessPullRequestEvents:
             for key in projected:
                 try:
                     embedded.extend(await self._embed([key]))
-                except Exception:
+                except Exception as failure:
                     logger.exception("Pull request %s: the embedding failed", key)
+                    error = describe(failure)
                     failed_keys.add(key)
         await self._enqueue_related(embedded)
 
         done = tuple(job.id for job in jobs if job.key not in failed_keys)
         failed = tuple(job.id for job in jobs if job.key in failed_keys)
-        return BatchResult(done=done, failed=failed)
+        return BatchResult(done=done, failed=failed, error=error)
 
     async def _project(self, jobs: Sequence[Job]) -> None:
         """Apply the newest event of the jobs. The last job wins when the times are the same."""

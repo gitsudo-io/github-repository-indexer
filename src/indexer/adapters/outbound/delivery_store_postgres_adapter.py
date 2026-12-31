@@ -13,7 +13,11 @@ VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (delivery_id) DO NOTHING
 """
 
-INSERT_JOB = "INSERT INTO jobs (kind, key, delivery_id) VALUES (%s, %s, %s)"
+INSERT_JOB = """
+INSERT INTO jobs (kind, key, delivery_id) VALUES (%s, %s, %s)
+ON CONFLICT (kind, key, delivery_id, payload) WHERE status = 'pending'
+    DO UPDATE SET run_after = now()
+"""
 
 
 class DeliveryStorePostgresAdapter:

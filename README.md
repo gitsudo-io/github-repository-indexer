@@ -6,7 +6,7 @@ A prototype service that indexes the issues and pull requests of GitHub reposito
 
 - **Receive and keep GitHub webhooks.** It checks the signature and saves each delivery. The saved events are the source of truth: the tables can be built again from them.
 - **Index issues and pull requests.** A background job projects each event into tables, and embeds the title and the body (Qwen3-Embedding-0.6B) for search by meaning.
-- **Backfill a repository.** `scripts/backfill.py` reads the old issues, pull requests and links of a repository from GitHub, and queues them for indexing.
+- **Backfill a repository.** `scripts/backfill.py` reads the old issues, pull requests and links of a repository from GitHub, and queues them for indexing. With `--queue`, `scripts/backfiller.py` does it in the background and continues after a failure.
 - **Search.** `GET` and `POST /search` give lexical, dense (meaning) or hybrid search over issues and pull requests, with filters for the repository, the kind, the state and the labels. A reranker can improve the order.
 - **Find related items.** `GET /find-related/{owner}/{repository}/{number}` gives the issues and pull requests that are like one item. Links that GitHub records, such as "closes #12", come first.
 - **Measure itself.** Scripts measure the quality and the speed of the search against golden data: queries, links and duplicates (`eval/`).

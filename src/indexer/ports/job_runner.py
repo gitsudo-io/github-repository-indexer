@@ -10,7 +10,7 @@ class JobRunnerSettings:
     """How a runner works. The defaults are for a small prototype."""
 
     workers: int = 2
-    """The number of workers. A key always goes to the same worker."""
+    """The number of workers."""
     max_keys: int = 16
     """The most keys (pull requests) that one claim takes, and so the most texts in one batch."""
     debounce: timedelta = timedelta(milliseconds=100)
@@ -19,8 +19,8 @@ class JobRunnerSettings:
     """The runner claims at least this often, also when nobody called `notify`."""
     lease: timedelta = timedelta(minutes=5)
     """The time that a worker has for a batch. After it, the jobs can be claimed again."""
-    retry_delay: timedelta = timedelta(seconds=30)
-    """The time that a failed job waits before it runs again."""
+    retry_delay: timedelta = timedelta(minutes=1)
+    """The wait after the first failure of a job. It doubles with each further failure."""
 
 
 class JobRunner(Protocol):

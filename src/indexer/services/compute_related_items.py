@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
-from indexer.domain.job import RELATED_JOBS, BatchResult, Job
+from indexer.domain.job import RELATED_JOBS, BatchResult, Job, describe
 from indexer.domain.search import ItemKind, SearchHit
 from indexer.ports.job_queue import JobQueue
 from indexer.ports.related_items_store import RelatedItemsStore
@@ -60,18 +60,21 @@ class ComputeRelatedItems:
 
     async def process(self, jobs: Sequence[Job]) -> BatchResult:
         failed_keys: set[int] = set()
+        error: str | None = None
         for key in dict.fromkeys(job.key for job in jobs):
             refreshes = [
                 bool(job.payload and job.payload.get(REFRESH)) for job in jobs if job.key == key
             ]
             try:
                 await self.compute(key, own=not all(refreshes), refresh=any(refreshes))
-            except Exception:
+            except Exception as failure:
                 logger.exception("The %s %s: the related items failed", self._kind, key)
+                error = describe(failure)
                 failed_keys.add(key)
         return BatchResult(
             done=tuple(job.id for job in jobs if job.key not in failed_keys),
             failed=tuple(job.id for job in jobs if job.key in failed_keys),
+            error=error,
         )
 
     async def compute(self, item_id: int, *, own: bool = True, refresh: bool = False) -> bool:

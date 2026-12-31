@@ -205,7 +205,7 @@ class Both:
                 assert job.payload == {"refresh": True}
                 assert asyncio.run(self.handlers[kind].process([job])).failed == ()
                 ran.append((job.kind, job.key))
-            self.queue.complete([job.id for job in jobs])
+            self.queue.complete(jobs)
         return ran
 
     def related(self, kind: ItemKind, key: int) -> list[tuple[ItemKind, int]]:

@@ -82,7 +82,7 @@ def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_
 
             def jobs_done() -> bool:
                 rows = conn.execute("SELECT status FROM jobs").fetchall()
-                return rows == [("done",), ("done",)]
+                return rows == []  # a done job is deleted
 
             def related() -> bool:
                 return conn.execute(
@@ -92,10 +92,8 @@ def test_a_webhook_is_projected_and_embedded_by_the_job_of_the_service(database_
             wait_until(indexed)
             wait_until(jobs_done)  # the worker saves the row first, and completes the job after
             wait_until(related)
-            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs ORDER BY id").fetchall()
 
-    # The webhook made the first job, not the test. The first job added the second one.
-    assert jobs == [("pull_request", 5, "d-1"), ("related", 5, None)]
+    # The webhook made the first job, not the test. The first job added the `related` job.
 
 
 @needs_postgres
@@ -126,17 +124,22 @@ def test_an_issue_webhook_is_projected_and_embedded_by_the_job_of_the_service(
 
             def jobs_done() -> bool:
                 statuses = conn.execute("SELECT status FROM jobs").fetchall()
-                return statuses == [("done",), ("done",)]
+                return statuses == []  # a done job is deleted
 
             wait_until(indexed)
             wait_until(jobs_done)
-            jobs = conn.execute("SELECT kind, key, delivery_id FROM jobs ORDER BY id").fetchall()
+
+            def related() -> bool:
+                return conn.execute("SELECT related_content_hash FROM issue_search").fetchone() != (
+                    None,
+                )
+
+            wait_until(related)  # the issue job added an `issue_related` job
             title = conn.execute("SELECT title FROM issues WHERE id = 8").fetchone()
             labels = conn.execute("SELECT count(*) FROM issue_labels").fetchone()
             pull_requests = conn.execute("SELECT count(*) FROM pull_request_search").fetchone()
 
-    # The issue job adds an `issue_related` job, and no pull request row is made.
-    assert jobs == [("issue", 8, "d-1"), ("issue_related", 8, None)]
+    # No pull request row is made.
     assert title == ("The parser fails on tabs",)
     assert labels == (1,)
     assert pull_requests == (0,)
@@ -194,7 +197,7 @@ def test_no_related_job_is_added_when_related_jobs_are_off(database_url: str) ->
 
     with TestClient(app) as client, psycopg.connect(database_url, autocommit=True) as conn:
         assert client.post("/webhooks/github", content=body, headers=headers).status_code == 202
-        wait_until(lambda: conn.execute("SELECT status FROM jobs").fetchall() == [("done",)])
+        wait_until(lambda: conn.execute("SELECT status FROM jobs").fetchall() == [])
         indexed = conn.execute("SELECT count(*) FROM pull_request_search").fetchone()
 
     assert indexed == (1,)
@@ -216,7 +219,7 @@ def test_a_later_pull_request_shows_in_the_stored_list_of_the_issue(database_url
 
         def all_done() -> bool:
             rows = conn.execute("SELECT status FROM jobs").fetchall()
-            return bool(rows) and all(row == ("done",) for row in rows)
+            return rows == []  # a done job is deleted
 
         for event, delivery_id, payload in deliveries:
             body = json.dumps(payload).encode()
@@ -260,7 +263,7 @@ def test_a_closing_keyword_puts_the_pull_request_first_for_the_issue(database_ur
 
         def all_done() -> bool:
             rows = conn.execute("SELECT status FROM jobs").fetchall()
-            return bool(rows) and all(row == ("done",) for row in rows)
+            return rows == []  # a done job is deleted
 
         for event, delivery_id, payload in deliveries:
             body = json.dumps(payload).encode()

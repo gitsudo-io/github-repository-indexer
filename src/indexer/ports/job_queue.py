@@ -27,6 +27,9 @@ class JobQueue(Protocol):
     ) -> int:
         """Add a pending job and return its ID. The job can run at once.
 
+        When an identical job is pending (the same kind, key, delivery and payload), it adds
+        none: it lets that job run at once, and returns its ID.
+
         The `kind` says what to do, and the `key` says to what (for example, a pull request ID).
         """
         ...
@@ -47,13 +50,19 @@ class JobQueue(Protocol):
         """
         ...
 
-    def complete(self, job_ids: Sequence[int]) -> None:
-        """Mark the given running jobs as done. Other jobs of the same key are not changed."""
+    def complete(self, jobs: Sequence[Job]) -> None:
+        """Remove the given running jobs: they are done.
+
+        A job of an old claim (another `attempts`) is not changed.
+        """
         ...
 
-    def release(self, job_ids: Sequence[int], delay: timedelta) -> None:
-        """Give the given running jobs back, to run again after `delay`.
+    def release(self, jobs: Sequence[Job], delay: timedelta, error: str | None = None) -> None:
+        """Give the given running jobs back, and keep `error` with them.
 
-        A job that has used all its attempts becomes `failed` and does not run again.
+        A job runs again after `delay`, doubled for each attempt after the first, at most
+        `MAX_DELAY`. A job that has used all its attempts becomes `failed` and does not run
+        again. When an identical job is pending, the released one is removed. A job of an old
+        claim (another `attempts`) is not changed.
         """
         ...

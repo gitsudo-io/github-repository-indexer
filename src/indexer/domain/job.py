@@ -2,10 +2,17 @@
 
 import json
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from indexer.domain.delivery import Delivery
 from indexer.domain.search import ItemKind
+
+MAX_ATTEMPTS = 8
+"""A job that failed this many times stays in `failed` (see ADR 0020)."""
+
+MAX_DELAY = timedelta(hours=1)
+"""The longest wait before a failed job runs again."""
 
 PULL_REQUEST_JOB = "pull_request"
 """The kind of a job that projects and indexes a pull request. Its key is the pull request ID."""
@@ -51,6 +58,13 @@ class BatchResult:
 
     done: tuple[int, ...]
     failed: tuple[int, ...]
+    error: str | None = None
+    """Why jobs failed: the last error of the batch. It is kept with the failed jobs."""
+
+
+def describe(error: BaseException) -> str:
+    """The short text of an error, for `last_error`."""
+    return f"{type(error).__name__}: {error}"[:500]
 
 
 JOB_EVENTS = {
