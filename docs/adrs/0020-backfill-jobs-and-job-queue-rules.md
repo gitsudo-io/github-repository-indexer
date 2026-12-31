@@ -1,6 +1,6 @@
 # 0020. Backfill jobs have their own queue, and the job queue has stricter rules
 
-- Status: Draft
+- Status: Accepted
 - Date: 2026-12-31
 
 This ADR changes parts of [0007](0007-jobs-in-postgres-and-projection-in-the-job.md) and [0008](0008-job-order-and-batching-by-key.md): the number of attempts, the delay, and what happens to a done job. The rest of both stays.
