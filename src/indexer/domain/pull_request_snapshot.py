@@ -12,6 +12,7 @@ from indexer.domain.event_fields import (
     field,
     labels_field,
     object_field,
+    text_field,
     time_field,
     visibility,
 )
@@ -104,8 +105,8 @@ def _parse(payload: object) -> PullRequestSnapshot:
         repository_visibility=visibility(repository),
         pull_request_id=field(pull_request, "id", int),
         number=field(pull_request, "number", int),
-        title=field(pull_request, "title", str),
-        body=field(pull_request, "body", str, optional=True),
+        title=text_field(pull_request, "title"),
+        body=text_field(pull_request, "body", optional=True),
         state=state,
         created_at=time_field(pull_request, "created_at"),
         updated_at=time_field(pull_request, "updated_at"),

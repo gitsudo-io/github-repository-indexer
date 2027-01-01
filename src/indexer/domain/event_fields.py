@@ -40,6 +40,15 @@ def field[T](obj: dict[str, Any], key: str, kind: type[T], *, optional: bool = F
     return value
 
 
+def text_field(obj: dict[str, Any], key: str, *, optional: bool = False) -> Any:
+    """A title or a body. Postgres `text` cannot hold U+0000, so each one is written as `\\x00`.
+
+    The exact text stays in the saved event.
+    """
+    value = field(obj, key, str, optional=optional)
+    return None if value is None else value.replace("\x00", "\\x00")
+
+
 def time_field(obj: dict[str, Any], key: str, *, optional: bool = False) -> Any:
     text = field(obj, key, str, optional=optional)
     if text is None:

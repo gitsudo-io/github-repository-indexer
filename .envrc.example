@@ -21,6 +21,11 @@ export INDEXER_DATABASE_URL='postgresql://indexer:indexer@127.0.0.1:5432/indexer
 # and embed the pull requests. You can set INDEXER_JOB_WORKERS, INDEXER_JOB_MAX_KEYS and
 # INDEXER_JOB_DEBOUNCE_MS.
 
+# Compute the related list of each new or changed item. Set it to 'false' during a large
+# backfill, then run scripts/compute-related.py to make the missing lists. `just dev` loads .envrc,
+# so this value replaces a variable that you set in front of the command.
+export INDEXER_JOB_RELATED='true'
+
 # Also save each delivery as files in tmp/ (a copy for debugging; Postgres stays the main store).
 export INDEXER_SAVE_DELIVERY_FILES='true'
 

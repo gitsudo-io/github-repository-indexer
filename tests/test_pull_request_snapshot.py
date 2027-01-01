@@ -197,3 +197,12 @@ def test_it_rejects_a_payload_with_a_missing_or_wrong_field(
 def test_it_rejects_a_payload_that_is_not_an_event(payload: object) -> None:
     with pytest.raises(InvalidPullRequestEventError):
         parse_pull_request_event(payload)
+
+
+def test_a_nul_character_in_the_title_or_the_body_is_escaped(payload: dict[str, Any]) -> None:
+    """Postgres cannot store U+0000 in a text column."""
+    payload["pull_request"].update(title="a\x00b", body="\x00c\x00\x00")
+
+    snapshot = parse_pull_request_event(payload)
+
+    assert (snapshot.title, snapshot.body) == (r"a\x00b", r"\x00c\x00\x00")
