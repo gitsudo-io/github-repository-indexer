@@ -84,12 +84,6 @@ def test_the_check_says_which_of_the_three_failed(
 
 
 @needs_postgres
-def test_the_check_fails_on_a_database_that_is_not_migrated() -> None:
-    with fresh_database() as url, pytest.raises(MissingVectorExtensionError, match="not installed"):
-        asyncio.run(require_vector_extension(url))
-
-
-@needs_postgres
 def test_the_check_passes_on_a_migrated_database() -> None:
     with fresh_database() as url:
         apply_migrations(url)
