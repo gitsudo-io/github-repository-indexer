@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from collections.abc import Generator
 from datetime import datetime
 
@@ -24,6 +25,7 @@ from indexer.domain.delivery import Delivery
 from indexer.domain.job import Job, job_for
 from indexer.domain.link_event import LinkPair, LinkReplacement, links_delivery, parse_link_event
 from indexer.domain.search import LinkType
+from indexer.ports.github_client import GitHubError
 from indexer.services.backfill_links import BackfillLinks
 from indexer.services.process_link_events import ProcessLinkEvents
 
@@ -147,7 +149,7 @@ def test_without_a_token_the_backfill_reads_no_manual_links() -> None:
         async def github_links(self, repository_id: int) -> dict:
             return {}
 
-    use_case = BackfillLinks(github, object(), NoLinks(), manual=False)  # pyright: ignore[reportArgumentType]
+    use_case = BackfillLinks(github, object(), NoLinks(), token=False)  # pyright: ignore[reportArgumentType]
 
     assert asyncio.run(use_case.run("o", "r")).saved == 0
 
@@ -182,3 +184,93 @@ def test_the_client_reads_the_related_issues_with_the_new_api_version() -> None:
     client, _ = client_with(handler)
 
     assert asyncio.run(client.list_related_issues("o", "r", 4)) == [("o/other", 5)]
+
+
+class RecordingStore:
+    def __init__(self) -> None:
+        self.saved: list[tuple[int, str]] = []
+
+    async def save_with_job(self, delivery: Delivery, kind: str, key: int) -> None:
+        payload = json.loads(delivery.body)
+        self.saved.append((payload["number"], payload["type"]))
+
+
+class NothingRecorded:
+    async def apply(self, change: object, at: datetime) -> None: ...
+
+    async def github_links(self, repository_id: int) -> dict:
+        return {}
+
+
+def backfill_with(github: FakeGitHubClient, store: RecordingStore, *, token: bool) -> None:
+    use_case = BackfillLinks(github, store, NothingRecorded(), token=token)  # pyright: ignore[reportArgumentType]
+    asyncio.run(use_case.run("o", "r"))
+
+
+def test_without_a_token_the_related_issues_are_read_one_by_one() -> None:
+    github = FakeGitHubClient(issues=[{"number": 4}], repository=REPO)
+    github.related = {4: [(NAME, 5)]}
+    store = RecordingStore()
+
+    backfill_with(github, store, token=False)
+
+    assert store.saved == [(4, "relates_to")]
+
+
+def test_a_run_that_stops_keeps_the_links_that_it_has_read() -> None:
+    class Stops(FakeGitHubClient):
+        async def list_issue_relations(self, owner: str, repository: str):
+            raise GitHubError("GitHub rate limit reached")
+            yield
+
+    github = Stops(repository=REPO)
+    github.manual_links = {7: [(NAME, 4)]}
+    store = RecordingStore()
+
+    with pytest.raises(GitHubError):
+        backfill_with(github, store, token=True)
+
+    assert store.saved == [(7, "closes")]
+
+
+def test_the_client_reads_the_relations_of_many_issues_with_one_request() -> None:
+    def related(number: int, targets: list[int], more: bool = False) -> dict:
+        nodes = [{"number": n, "repository": {"nameWithOwner": "o/r"}} for n in targets]
+        return {"number": number, "relatesTo": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}
+
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/graphql":
+            nodes = [related(1, [2]), related(3, []), related(4, [5], more=True)]
+            info = {"hasNextPage": False, "endCursor": None}
+            issues = {"pageInfo": info, "nodes": nodes}
+            return httpx2.Response(200, json={"data": {"repository": {"issues": issues}}})
+        url = "https://api.github.test/repos/o/r"
+        return httpx2.Response(200, json=[{"number": 5, "repository_url": url}] * 2)
+
+    client, _ = client_with(handler, token="t")
+
+    async def run() -> list[tuple[int, list[tuple[str, int]]]]:
+        return [item async for item in client.list_issue_relations("o", "r")]
+
+    assert asyncio.run(run()) == [
+        (1, [("o/r", 2)]),
+        (3, []),
+        (4, [("o/r", 5), ("o/r", 5)]),
+    ]
+    assert paths == ["/graphql", "/repos/o/r/issues/4/relates_to"]
+
+
+def test_the_client_waits_when_graphql_says_that_the_limit_is_reached() -> None:
+    headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(time.time() + 60)}
+    answers = [
+        httpx2.Response(200, headers=headers, json={"errors": [{"type": "RATE_LIMITED"}]}),
+        httpx2.Response(200, headers=headers, json={"data": {"ok": True}}),
+    ]
+    client, waits = client_with(lambda _: answers.pop(0), token="t")
+
+    assert asyncio.run(client.graphql("query", {})) == {"ok": True}
+    assert len(waits) == 1
+    assert 55 < waits[0] <= 61

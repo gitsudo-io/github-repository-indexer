@@ -82,6 +82,16 @@ class GitHubClient(Protocol):
         """
         ...
 
+    def list_issue_relations(
+        self, owner: str, repository: str
+    ) -> AsyncIterator[tuple[int, list[tuple[str, int]]]]:
+        """Give each issue: its number, and the issues that it "relates to".
+
+        An issue with no such link has an empty list. It reads many issues with one request, and
+        GitHub needs a token for it.
+        """
+        ...
+
     async def list_related_issues(
         self, owner: str, repository: str, number: int
     ) -> list[tuple[str, int]]:

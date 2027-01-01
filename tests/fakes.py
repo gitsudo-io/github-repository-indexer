@@ -524,6 +524,12 @@ class FakeGitHubClient:
         for number, targets in links.items():
             yield number, targets
 
+    async def list_issue_relations(
+        self, owner: str, repository: str
+    ) -> AsyncGenerator[tuple[int, list[tuple[str, int]]]]:
+        for issue in self.issues:
+            yield issue["number"], self.related.get(issue["number"], [])
+
     async def list_related_issues(
         self, owner: str, repository: str, number: int
     ) -> list[tuple[str, int]]:
