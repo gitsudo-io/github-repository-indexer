@@ -30,9 +30,11 @@ were saved. `--no-cache` reads every page again and does not use or change the f
 delete the file, if you deleted rows of `webhook_events` and want the items back.
 
 `links` reads the links that the events do not tell us: the links made by hand between a pull
-request and an issue (only with a token), and the "relates to" links of each issue (one request
-for each issue). It saves a synthetic `links` event for each item whose links changed. It always
-reads all the items: `--since` and the ETags do not apply to it.
+request and an issue (only with a token), and the "relates to" links of each issue. With a token
+it reads 100 items with one request, and waits when GitHub says that the limit is reached. Without
+a token, the "relates to" links take one request for each issue. It saves a synthetic `links`
+event for each item whose links changed, as soon as it reads the item. It always reads all the
+items: `--since` and the ETags do not apply to it.
 
 `--since` is a date or a time with a time zone (for example `2026-01-01` or
 `2026-01-01T12:00:00+00:00`). A date has the time zone UTC. The script reads only the items that
@@ -89,6 +91,8 @@ ETAG_FILE = Path(__file__).resolve().parent.parent / "tmp" / "github-etags.csv"
 STATE_FOLDER = ETAG_FILE.parent
 
 KINDS = ("pull-requests", "issues", "links")
+LINKS_MAX_WAIT_SECONDS = 3700.0
+"""A little more than the hour of a GitHub rate limit."""
 BATCH_LISTS: dict[str, ListName] = {"pull-requests": "pulls", "issues": "issues"}
 
 
@@ -157,12 +161,15 @@ async def backfill_links(
     repository: str,
 ) -> KindResult:
     """Read the links. It has its own client with no ETags: it needs the whole lists."""
-    github = GitHubClientHttpxAdapter(token)
     if token is None:
         print("note: INDEXER_GITHUB_TOKEN is not set, so links made by hand are not read")
+        github = GitHubClientHttpxAdapter()
+    else:
+        # The limit of a token resets each hour, so the script can wait for it.
+        github = GitHubClientHttpxAdapter(token, max_wait=LINKS_MAX_WAIT_SECONDS)
     try:
         links = LinkProjectionPostgresAdapter(pool)
-        use_case = BackfillLinks(github, store, links, manual=token is not None)
+        use_case = BackfillLinks(github, store, links, token=token is not None)
         return KindResult("link changes", await use_case.run(owner, repository), 0)
     finally:
         await github.aclose()

@@ -43,6 +43,24 @@ query($owner: String!, $name: String!, $after: String, $manual: Boolean!) {
 """
 
 
+RELATES_TO_QUERY = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        relatesTo(first: 50) {
+          pageInfo { hasNextPage }
+          nodes { number repository { nameWithOwner } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
 @dataclass(frozen=True)
 class _CachedPage:
     """What we keep of one page of a list: its ETag, and the link to the next page.
@@ -60,7 +78,7 @@ class GitHubClientHttpxAdapter:
 
     The token is optional. Without it, GitHub lets you read public repositories, but gives a
     small number of requests for each hour. When GitHub says that the limit is reached, the
-    client waits until the limit resets (up to `MAX_WAIT_SECONDS`) and tries again. The
+    client waits until the limit resets (up to `max_wait` seconds) and tries again. The
     caller can pass its own `client` (the tests do) and its own `sleep`.
 
     With an `etag_file` (a CSV file), the client remembers the ETag of each page. The next time,
@@ -84,6 +102,7 @@ class GitHubClientHttpxAdapter:
         client: httpx2.AsyncClient | None = None,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
         etag_file: Path | None = None,
+        max_wait: float = MAX_WAIT_SECONDS,
     ) -> None:
         headers = {
             "Accept": "application/vnd.github+json",
@@ -94,6 +113,7 @@ class GitHubClientHttpxAdapter:
         self._client = client or httpx2.AsyncClient(base_url=API_URL, timeout=30.0)
         self._headers = headers
         self._sleep = sleep
+        self._max_wait = max_wait
         self._etag_file = etag_file
         self._pages = _read_etag_file(etag_file) if etag_file else {}
         self.pages_not_modified = 0
@@ -153,35 +173,41 @@ class GitHubClientHttpxAdapter:
     async def list_closing_links(
         self, owner: str, repository: str, *, manual_only: bool = False
     ) -> AsyncGenerator[tuple[int, list[tuple[str, int]]]]:
+        variables = {"owner": owner, "name": repository, "manual": manual_only}
+        async for node in self._nodes(CLOSING_LINKS_QUERY, variables, "pullRequests"):
+            yield node["number"], _targets(node["closingIssuesReferences"])
+
+    async def list_issue_relations(
+        self, owner: str, repository: str
+    ) -> AsyncGenerator[tuple[int, list[tuple[str, int]]]]:
+        variables = {"owner": owner, "name": repository}
+        async for node in self._nodes(RELATES_TO_QUERY, variables, "issues"):
+            related = node["relatesTo"]
+            if related["pageInfo"]["hasNextPage"]:  # rare: read all of them one by one
+                yield (
+                    node["number"],
+                    await self.list_related_issues(owner, repository, node["number"]),
+                )
+            else:
+                yield node["number"], _targets(related)
+
+    async def _nodes(
+        self, query: str, variables: Mapping[str, Any], connection: str
+    ) -> AsyncGenerator[dict[str, Any]]:
+        """Give the nodes of a list of the repository, page after page, from GraphQL."""
         after: str | None = None
         while True:
-            body = {
-                "query": CLOSING_LINKS_QUERY,
-                "variables": {
-                    "owner": owner,
-                    "name": repository,
-                    "after": after,
-                    "manual": manual_only,
-                },
-            }
-            response = await self._send(
-                partial(self._client.post, "/graphql", json=body, headers=self._headers)
-            )
-            answer = response.json()
+            data = await self.graphql(query, {**variables, "after": after})
             try:
-                page = answer["data"]["repository"]["pullRequests"]
-                for node in page["nodes"]:
-                    issues = node["closingIssuesReferences"]["nodes"]
-                    yield (
-                        node["number"],
-                        [(i["repository"]["nameWithOwner"], i["number"]) for i in issues],
-                    )
-                if not page["pageInfo"]["hasNextPage"]:
-                    return
-                after = page["pageInfo"]["endCursor"]
+                page = data["repository"][connection]
+                nodes, info = page["nodes"], page["pageInfo"]
             except KeyError, TypeError:
-                errors = answer.get("errors") if isinstance(answer, dict) else None
-                raise GitHubError(f"GitHub GraphQL gave no data: {errors}") from None
+                raise GitHubError(f"GitHub GraphQL gave no {connection}") from None
+            for node in nodes:
+                yield node
+            if not info["hasNextPage"]:
+                return
+            after = info["endCursor"]
 
     async def graphql(self, query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
         """Send a GraphQL query and give its `data`. It is for the scripts, not in the port."""
@@ -265,10 +291,12 @@ class GitHubClientHttpxAdapter:
                 response = await request()
             except httpx2.TransportError as error:
                 raise GitHubError(f"cannot reach GitHub: {error}") from error
-            if response.status_code == 200 or (response.status_code == 304 and not_modified):
-                return response
             wait = rate_limit_wait(response)
-            if wait is None or wait > MAX_WAIT_SECONDS or attempt == MAX_TRIES:
+            if wait is None and (
+                response.status_code == 200 or (response.status_code == 304 and not_modified)
+            ):
+                return response
+            if wait is None or wait > self._max_wait or attempt == MAX_TRIES:
                 raise GitHubError(
                     _describe(response, wait),
                     permanent=wait is None and _is_permanent(response),
@@ -313,7 +341,11 @@ def _updated_before(item: object, since: datetime) -> bool:
 
 def rate_limit_wait(response: httpx2.Response) -> float | None:
     """Seconds to wait if the response means "limit reached", else None."""
-    if response.status_code not in (403, 429):
+    if response.status_code == 200:
+        # GraphQL says that the limit is reached with status 200 and an error.
+        if response.headers.get("x-ratelimit-remaining") != "0" or not _is_rate_limited(response):
+            return None
+    elif response.status_code not in (403, 429):
         return None
     retry_after = response.headers.get("retry-after")
     if retry_after is not None:
@@ -327,6 +359,20 @@ def rate_limit_wait(response: httpx2.Response) -> float | None:
         except KeyError, ValueError:
             return None
     return None
+
+
+def _is_rate_limited(response: httpx2.Response) -> bool:
+    """True for a GraphQL answer that has a rate limit error."""
+    try:
+        errors = response.json()["errors"]
+        return any(error.get("type") == "RATE_LIMITED" for error in errors)
+    except ValueError, KeyError, TypeError, AttributeError:
+        return False
+
+
+def _targets(connection: dict[str, Any]) -> list[tuple[str, int]]:
+    """The issues of a GraphQL list, as (`owner/name`, number)."""
+    return [(i["repository"]["nameWithOwner"], i["number"]) for i in connection["nodes"]]
 
 
 def _is_permanent(response: httpx2.Response) -> bool:

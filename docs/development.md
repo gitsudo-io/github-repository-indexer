@@ -868,7 +868,7 @@ curl 'localhost:8080/find-related/yaml-schema/yaml-schema/42?any_repository=true
 
 - The linked items come first, whatever their similarity, and have `link`: `closes` (the source pull request closes this issue), `closed_by` (this pull request closes the source issue) or `relates_to`. The `kind` and `state` fields filter them. A link to another repository is shown.
 - A closing keyword in the body of a pull request (`Closes #28`, `fixes owner/name#12`) makes a link, when the pull request targets the default branch. Keywords in code, in HTML comments and in commit messages are not read.
-- Links made by hand between a pull request and an issue come from `scripts/backfill.py OWNER/REPO --kind links`, and only with `INDEXER_GITHUB_TOKEN`. The same run reads the `relates_to` links of each issue. It saves a `links` event for each item with a change.
+- Links made by hand between a pull request and an issue come from `scripts/backfill.py OWNER/REPO --kind links`, and only with `INDEXER_GITHUB_TOKEN`. The same run reads the `relates_to` links of each issue. With the token it reads 100 items with one GraphQL request, and it waits when the rate limit is reached. It saves a `links` event for each item with a change, as soon as it reads the item.
 - The webhook event `issue_relates_to` keeps the `relates_to` links current. Turn on this event in the webhook settings. A delivery for two repositories has only one of the issues and is ignored: backfill records that link.
 - The job kind `links` records these two events. The service needs no GitHub token.
 - The links are in `item_links`. `uv run scripts/rebuild-tables.py --table links` makes them again from the events (`pull_request`, `issue_relates_to` and `links`).
