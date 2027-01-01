@@ -10,6 +10,7 @@ from indexer.domain.event_fields import (
     field,
     labels_field,
     object_field,
+    text_field,
     time_field,
     visibility,
 )
@@ -92,8 +93,8 @@ def _parse(payload: object) -> IssueSnapshot:
         repository_visibility=visibility(repository),
         issue_id=field(issue, "id", int),
         number=field(issue, "number", int),
-        title=field(issue, "title", str),
-        body=field(issue, "body", str, optional=True),
+        title=text_field(issue, "title"),
+        body=text_field(issue, "body", optional=True),
         state=state,
         created_at=time_field(issue, "created_at"),
         updated_at=time_field(issue, "updated_at"),
