@@ -38,6 +38,8 @@ are not valid.
 """
 
 import argparse
+import heapq
+import json
 import os
 import sys
 from collections.abc import Callable, Iterator
@@ -93,10 +95,21 @@ from indexer.domain.pull_request_snapshot import (
 SELECT_EVENTS = """
 SELECT delivery_id, event, payload, received_at
 FROM webhook_events
-WHERE event = ANY(%s)
+WHERE event = ANY(%s) AND payload IS NOT NULL
 ORDER BY coalesce(payload #>> '{pull_request,updated_at}', payload #>> '{issue,updated_at}'),
          received_at, delivery_id
 """
+
+# `payload` is NULL when the body has `\u0000` (Postgres `jsonb` cannot hold U+0000), or when it is
+# not JSON. These events are few. The script reads their bodies and puts them in the replay order.
+SELECT_EVENTS_WITHOUT_PAYLOAD = """
+SELECT delivery_id, event, body, received_at
+FROM webhook_events
+WHERE event = ANY(%s) AND payload IS NULL
+"""
+
+Event = tuple[str, str, object, datetime]
+"""The delivery ID, the kind, the payload and the time of arrival."""
 
 
 @dataclass(frozen=True)
@@ -256,14 +269,46 @@ FOREIGN_KEYS: dict[str, tuple[str, str]] = {
 }
 
 
+def replay_order(event: Event) -> tuple[bool, str, datetime, str]:
+    """The sort key of `SELECT_EVENTS`: an event with no `updated_at` comes last."""
+    delivery_id, _, payload, received_at = event
+    updated_at = None
+    if isinstance(payload, dict):
+        item = payload.get("pull_request") or payload.get("issue")
+        if isinstance(item, dict):
+            updated_at = item.get("updated_at")
+    if not isinstance(updated_at, str):
+        return True, "", received_at, delivery_id
+    return False, updated_at, received_at, delivery_id
+
+
+def events_without_payload(
+    conn: psycopg.Connection, kinds: tuple[str, ...], report: Report
+) -> list[Event]:
+    """Read the events that have no `payload` from their bodies, in the replay order."""
+    events: list[Event] = []
+    rows = conn.execute(SELECT_EVENTS_WITHOUT_PAYLOAD, (list(kinds),))
+    for delivery_id, kind, body, received_at in rows:
+        try:
+            events.append((delivery_id, kind, json.loads(body), received_at))
+        except ValueError:
+            report.events += 1
+            report.invalid += 1
+            print(f"warning: skipped {delivery_id}: the body is not JSON")
+    return sorted(events, key=replay_order)
+
+
 def snapshots(
     conn: psycopg.Connection, kinds: tuple[str, ...], report: Report
 ) -> Iterator[tuple[str, Snapshot]]:
     """Read the events of these kinds in the replay order. Skip those that cannot be read."""
+    others = events_without_payload(conn, kinds, report)
     # A named cursor reads the events in parts, so they are not all in memory at once.
     with conn.cursor(name="events") as events:
         events.execute(SELECT_EVENTS, (list(kinds),))
-        for delivery_id, kind, payload, received_at in events:
+        for delivery_id, kind, payload, received_at in heapq.merge(
+            events, others, key=replay_order
+        ):
             report.events += 1
             try:
                 yield kind, PARSERS[kind](payload, received_at)

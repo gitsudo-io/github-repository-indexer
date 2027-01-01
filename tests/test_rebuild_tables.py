@@ -1,5 +1,6 @@
 """Tests of scripts/rebuild-tables.py, each with a fresh database (needs the compose Postgres)."""
 
+import json
 from collections.abc import Generator
 
 import psycopg
@@ -35,6 +36,18 @@ def add_event(
         " (delivery_id, target_id, event, action, headers, body, payload, received_at)"
         " VALUES (%s, '10', %s, NULL, %s, %s, %s, %s)",
         (delivery_id, event, Jsonb({}), b"{}", Jsonb(payload), received_at),
+    )
+
+
+def add_event_without_payload(
+    conn: psycopg.Connection, delivery_id: str, body: bytes, *, event: str = "pull_request"
+) -> None:
+    """An event as the delivery store saves it when the body has `\\u0000`."""
+    conn.execute(
+        "INSERT INTO webhook_events"
+        " (delivery_id, target_id, event, action, headers, body, payload, received_at)"
+        " VALUES (%s, '10', %s, NULL, %s, %s, NULL, '2026-12-14T12:00:00Z')",
+        (delivery_id, event, Jsonb({}), body),
     )
 
 
@@ -774,3 +787,47 @@ def test_the_issue_rebuild_fixes_the_state_and_labels_in_item_embeddings(
 
     row = conn.execute("SELECT state, cardinality(label_ids) FROM item_embeddings").fetchone()
     assert row == ("closed", 1)
+
+
+def test_an_event_without_a_payload_is_read_from_its_body(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = json.dumps(pr_payload(pr_id=1, title="a\x00b")).encode()
+    add_event_without_payload(conn, "d1", body)
+
+    assert run_pull_requests() == 0
+
+    assert [row[3] for row in pull_requests(conn)] == [r"a\x00b"]
+    assert "read 1 events, applied 1, older 0, invalid 0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("without_payload", "with_payload"),
+    [
+        ("2026-12-14T10:00:00Z", "2026-12-14T11:00:00Z"),
+        ("2026-12-14T11:00:00Z", "2026-12-14T10:00:00Z"),
+    ],
+)
+def test_an_event_without_a_payload_keeps_its_place_in_the_replay_order(
+    conn: psycopg.Connection, without_payload: str, with_payload: str
+) -> None:
+    body = json.dumps(pr_payload(pr_id=1, title="no payload", updated_at=without_payload))
+    add_event_without_payload(conn, "d1", body.encode())
+    add_event(conn, "d2", pr_payload(pr_id=1, title="payload", updated_at=with_payload))
+
+    assert run_pull_requests() == 0
+
+    newest = "no payload" if without_payload > with_payload else "payload"
+    assert [row[3] for row in pull_requests(conn)] == [newest]
+
+
+def test_a_body_that_is_not_json_is_skipped_with_a_warning(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_event_without_payload(conn, "d1", b"not JSON")
+
+    assert run("--table", "owners") == 0
+
+    output = capsys.readouterr().out
+    assert "warning: skipped d1: the body is not JSON" in output
+    assert "invalid 1" in output

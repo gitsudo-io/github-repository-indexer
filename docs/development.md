@@ -652,6 +652,7 @@ How the replay works:
 
 - An event has the whole pull request, not only what changed. So one event is enough to make the row.
 - The events are applied in the order of the `updated_at` of the pull request, and then in the order in which they arrived. An event that is older than the row changes nothing. So the order in which GitHub delivered the events does not matter.
+- The script reads the JSON copy of an event (`payload`). That copy is empty when the body has `\u0000`, so for such an event the script reads the exact bytes (`body`).
 - A label has no time of its own. It gets the `updated_at` of the pull request in the event, so the newest event gives the newest version of a label. The label events (`label`) are saved but not used yet.
 - An event that does not have the fields that we need is skipped with a warning.
 
